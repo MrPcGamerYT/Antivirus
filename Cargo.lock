@@ -463,77 +463,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vanguard-cache"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "serde",
- "serde_json",
- "thiserror",
- "vanguard-engine",
-]
-
-[[package]]
-name = "vanguard-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "libc",
- "serde",
- "serde_json",
- "vanguard-cache",
- "vanguard-engine",
- "vanguard-realtime",
- "vanguard-vault",
- "walkdir",
- "windows",
-]
-
-[[package]]
-name = "vanguard-engine"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "base64",
- "blake3",
- "goblin",
- "memmap2",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "vanguard-realtime"
-version = "0.1.0"
-dependencies = [
- "notify",
- "serde",
- "serde_json",
- "thiserror",
- "vanguard-cache",
- "vanguard-engine",
- "vanguard-vault",
- "windows",
-]
-
-[[package]]
-name = "vanguard-vault"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "libc",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
- "vanguard-cache",
- "vanguard-engine",
- "windows",
-]
-
-[[package]]
 name = "walkdir"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -755,4 +684,75 @@ version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "bitflags 2.9.4",
+]
+
+[[package]]
+name = "zlag-cache"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zlag-engine",
+]
+
+[[package]]
+name = "zlag-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "walkdir",
+ "windows",
+ "zlag-cache",
+ "zlag-engine",
+ "zlag-realtime",
+ "zlag-vault",
+]
+
+[[package]]
+name = "zlag-engine"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "base64",
+ "blake3",
+ "goblin",
+ "memmap2",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "zlag-realtime"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows",
+ "zlag-cache",
+ "zlag-engine",
+ "zlag-vault",
+]
+
+[[package]]
+name = "zlag-vault"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "windows",
+ "zlag-cache",
+ "zlag-engine",
 ]
