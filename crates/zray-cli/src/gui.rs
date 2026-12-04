@@ -366,57 +366,7 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     .unwrap_or_else(|e| json!({"error": e.to_string()}));
                 respond_json(&mut stream, "200 OK", &value);
             }
-            ("POST", "/api/notify-preview") => {
-                // `kind=threat|unlicensed|optimizer|clean` via query or body.
-                let mut kind = "threat".to_string();
-                let raw = {
-                    let b = String::from_utf8_lossy(&req.body).to_string();
-                    if b.contains('=') {
-                        b
-                    } else {
-                        req.path.split('?').nth(1).unwrap_or("").to_string()
-                    }
-                };
-                if let Some(k) = raw.split('&').find_map(|kv| {
-                    let mut it = kv.splitn(2, '=');
-                    match (it.next(), it.next()) {
-                        (Some("kind"), Some(v)) => Some(v.to_string()),
-                        _ => None,
-                    }
-                }) {
-                    kind = k;
-                }
-                let verdict = match kind.as_str() {
-                    "unlicensed" => zray_engine::report::ThreatVerdict::NoticeUnlicensedApp,
-                    "optimizer" => zray_engine::report::ThreatVerdict::NoticeSystemOptimizer,
-                    "clean" => zray_engine::report::ThreatVerdict::Clean,
-                    _ => zray_engine::report::ThreatVerdict::MaliciousThreat,
-                };
-                let rendered = zray_realtime::custom_notify::demo()
-                    .map(|_| {
-                        // Cross-platform renderer output (on Windows the real
-                        // Cyber-HUD window pops up instead).
-                        let spec = zray_realtime::custom_notify::CardSpec::for_verdict(
-                            verdict,
-                            "C:\\Users\\you\\Downloads\\fake_crack.bat",
-                            "Pretends to be a patcher, but secretly extracts browser passwords to a Discord Webhook.",
-                            None,
-                            "demo",
-                        );
-                        let anim =
-                            zray_realtime::custom_notify::CardAnimator::new(spec.hold_ms);
-                        zray_realtime::custom_notify::render_console(&spec, &anim)
-                    })
-                    .map_err(|e| e.to_string());
-                match rendered {
-                    Ok(text) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({"ok": true, "rendered": text}),
-                    ),
-                    Err(e) => respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e})),
-                }
-            }
+
             ("POST", "/api/scan/smart") => match crate::scanmode::start_smart() {
                 Ok(job) => respond_json(
                     &mut stream,
@@ -457,26 +407,6 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 "200 OK",
                 &json!({"ok": crate::scanmode::cancel()}),
             ),
-            ("GET", "/api/rules") => {
-                let path = zray_engine::rules::default_rules_path();
-                let (text, exists) = match std::fs::read_to_string(&path) {
-                    Ok(t) => (t, true),
-                    Err(_) => (
-                        "{\n  \"version\": 1,\n  \"indicators\": [],\n  \"hashes\": []\n}\n"
-                            .to_string(),
-                        false,
-                    ),
-                };
-                respond_json(
-                    &mut stream,
-                    "200 OK",
-                    &json!({
-                        "path": path.display().to_string(),
-                        "exists": exists,
-                        "text": text,
-                    }),
-                );
-            }
             ("GET", "/api/update") => {
                 let check = crate::updater::check();
                 let value = serde_json::to_value(check)
@@ -511,38 +441,6 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                             ),
                         }
                     }
-                    "save-rules" => {
-                        let rules = parsed.get("rules").and_then(|r| r.as_str()).unwrap_or("");
-                        match crate::updater::save_rules(rules) {
-                            Ok(n) => respond_json(
-                                &mut stream,
-                                "200 OK",
-                                &json!({
-                                    "ok": true,
-                                    "count": n,
-                                    "path": zray_engine::rules::default_rules_path()
-                                        .display().to_string(),
-                                }),
-                            ),
-                            Err(e) => respond_json(
-                                &mut stream,
-                                "200 OK",
-                                &json!({"ok": false, "error": e}),
-                            ),
-                        }
-                    }
-                    "reload-rules" => match crate::updater::reload_rules() {
-                        Ok(n) => respond_json(
-                            &mut stream,
-                            "200 OK",
-                            &json!({"ok": true, "count": n}),
-                        ),
-                        Err(e) => respond_json(
-                            &mut stream,
-                            "200 OK",
-                            &json!({"ok": false, "error": e}),
-                        ),
-                    },
                     other => respond_json(
                         &mut stream,
                         "400 Bad Request",
@@ -722,7 +620,6 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <button data-p="all">🌐 All Scan</button>
     <button data-p="vault">🗄 Quarantine Vault</button>
     <button data-p="procs">🧠 Process Inspector</button>
-    <button data-p="alerts">🔔 Notification Lab</button>
     <button data-p="update">⬆ Updater &amp; Rules</button>
     <button data-p="icon">🎨 Icon Showcase</button>
   </nav>
@@ -853,8 +750,15 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
   <div class="sub">Isolated files are moved to the ZRay vault — restore &amp; whitelist brings them
     back without ever being re-flagged.</div>
   <div class="card">
-    <table id="vaultTable"><thead><tr><th>ID</th><th>Original path</th><th>Reason</th><th></th></tr></thead>
-      <tbody><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table>
+    <div class="row" style="margin-top:0">
+      <button onclick="bulkRestore()">↩ Restore selected</button>
+      <button class="danger" onclick="bulkDelete()">🗑 Delete selected</button>
+      <span class="sub" id="vMsg" style="margin:0"></span>
+    </div>
+    <table id="vaultTable" style="margin-top:10px"><thead><tr>
+      <th title="select all"><input type="checkbox" id="vAll" onchange="vaultAll(this)"/></th>
+      <th>ID</th><th>Original path</th><th>Reason</th><th></th></tr></thead>
+      <tbody><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>
   </div>
 </section>
 
@@ -869,29 +773,12 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
   </div>
 </section>
 
-<!-- ======================= ALERTS ======================= -->
-<section class="panel" id="p-alerts">
-  <h2>🔔 Notification Lab — custom Cyber-HUD</h2>
-  <div class="sub">These are the real custom notifications (never Windows toasts): borderless,
-    focus-stealing-free, hover-pause countdown, color-coded per verdict.</div>
-  <div class="card">
-    <div class="row" style="margin-top:0">
-      <button onclick="preview('threat')">Threat card</button>
-      <button onclick="preview('unlicensed')">Unlicensed card</button>
-      <button onclick="preview('optimizer')">Optimizer card</button>
-      <button onclick="preview('clean')">Clean card</button>
-    </div>
-    <div class="result" id="notifyPreview" style="display:none"></div>
-    <div class="sub" id="notifyInfo" style="margin-top:8px"></div>
-  </div>
-</section>
-
 <!-- ======================= UPDATE ======================= -->
 <section class="panel" id="p-update">
   <h2>⬆ Dual Auto-Updater</h2>
-  <div class="sub">Half 1: GitHub release binary (SHA-256 verified, atomic swap).
-    Half 2: <code>custom-rules.json</code> hot-reload into the live engine — zero restart.</div>
-  <div class="grid" style="grid-template-columns:1fr 1fr">
+  <div class="sub">GitHub release binary — SHA-256 verified, atomic swap,
+    zero restart.</div>
+  <div class="grid" style="grid-template-columns:1fr">
     <div class="card">
       <h2 style="font-size:13.5px">Engine binary</h2>
       <div class="stats" style="grid-template-columns:1fr 1fr">
@@ -905,17 +792,6 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
         <button onclick="upd('apply')">⬇ Download &amp; verify (SHA-256)</button>
       </div>
       <div class="sub" id="uMsg" style="margin-top:8px"></div>
-    </div>
-    <div class="card">
-      <h2 style="font-size:13.5px">Community rules — custom-rules.json</h2>
-      <div class="sub" id="rInfo">—</div>
-      <textarea id="rules" spellcheck="false" placeholder='{"version":1,"indicators":[],"hashes":[]}'></textarea>
-      <div class="row" style="margin-top:0">
-        <button onclick="saveRules()">💾 Save &amp; hot-reload</button>
-        <button class="ghost" onclick="reloadRules()">↻ Reload from disk</button>
-        <button class="ghost" onclick="loadRules()">⇩ Load current</button>
-      </div>
-      <div class="sub" id="rMsg" style="margin-top:8px"></div>
     </div>
   </div>
 </section>
@@ -1039,11 +915,16 @@ async function loadVault(){
   const v=await jget('/api/vault');
   if(!Array.isArray(v))return;
   const tb=$('vaultTable').querySelector('tbody');
-  if(!v.length){tb.innerHTML='<tr><td colspan="4" class="muted">vault is empty — nothing quarantined</td></tr>';return;}
-  tb.innerHTML=v.map(it=>'<tr><td>'+esc(it.quarantine_id)+'</td><td>'+esc(it.original_path)+
+  const all=$('vAll'); if(all)all.checked=false;
+  if(!v.length){tb.innerHTML='<tr><td colspan="5" class="muted">vault is empty — nothing quarantined</td></tr>';
+    $('vMsg').textContent='';return;}
+  tb.innerHTML=v.map(it=>'<tr><td><input type="checkbox" class="vChk" value="'+
+    esc(it.quarantine_id)+'" onchange="vaultCount()"/></td><td>'+esc(it.quarantine_id)+
+    '</td><td>'+esc(it.original_path)+
     '</td><td>'+esc(it.reason||'—')+'</td><td>'+
     '<button class="mini ghost" onclick="restore(\''+esc(it.quarantine_id)+'\')">Restore &amp; whitelist</button> '+
-    '<button class="mini danger" onclick="shred(\''+esc(it.quarantine_id)+'\')">Shred</button></td></tr>').join('');}
+    '<button class="mini danger" onclick="shred(\''+esc(it.quarantine_id)+'\')">Delete</button></td></tr>').join('');
+  $('vMsg').textContent='';}
 async function restore(id){
   const r=await jpost('/api/vault/restore',{id});
   alert(r.ok?('restored: '+r.detail):('failed: '+(r.error||'')));
@@ -1052,6 +933,22 @@ async function shred(id){
   if(!confirm('Permanently shred this quarantined file?'))return;
   const r=await jpost('/api/vault/shred',{id});
   alert(r.ok?'shredded':('failed: '+(r.error||'')));
+  loadVault();refresh();}
+function vaultIds(){return Array.from(document.querySelectorAll('.vChk:checked')).map(c=>c.value);}
+function vaultCount(){const n=vaultIds().length;$('vMsg').textContent=n?(n+' selected'):'';}
+function vaultAll(cb){document.querySelectorAll('.vChk').forEach(c=>c.checked=cb.checked);vaultCount();}
+async function bulkRestore(){
+  const ids=vaultIds();
+  if(!ids.length){$('vMsg').textContent='nothing selected';return;}
+  let ok=0;for(const id of ids){const r=await jpost('/api/vault/restore',{id});if(r.ok)ok++;}
+  $('vMsg').textContent='restored '+ok+'/'+ids.length;
+  loadVault();refresh();}
+async function bulkDelete(){
+  const ids=vaultIds();
+  if(!ids.length){$('vMsg').textContent='nothing selected';return;}
+  if(!confirm('Permanently delete (shred) '+ids.length+' quarantined file(s)?'))return;
+  let ok=0;for(const id of ids){const r=await jpost('/api/vault/shred',{id});if(r.ok)ok++;}
+  $('vMsg').textContent='deleted '+ok+'/'+ids.length;
   loadVault();refresh();}
 
 /* ---------- processes ---------- */
@@ -1064,12 +961,6 @@ async function scanProcs(){
     esc((r.findings||[]).join('; ')||'—')+'</td></tr>').join('')||
     '<tr><td colspan="5" class="muted">no processes readable</td></tr>';}
 
-/* ---------- notification lab ---------- */
-async function preview(kind){
-  const r=await jpost('/api/notify-preview','kind='+kind,{'Content-Type':'application/x-www-form-urlencoded'});
-  $('notifyInfo').textContent=r.ok?'card shown (hover pauses the countdown)':'failed';
-  if(r.rendered){const el=$('notifyPreview');el.textContent=r.rendered;el.style.display='block';}}
-
 /* ---------- updater & rules ---------- */
 async function loadUpdate(){
   const c=await jget('/api/update');
@@ -1077,9 +968,7 @@ async function loadUpdate(){
   $('uLatest').textContent=c.latest||'—';
   $('uAsset').textContent='asset '+(c.asset||'—')+' · repo '+c.repo;
   $('uErr').textContent=c.error?('note: '+c.error):'';
-  $('uErr').className='sub '+(c.error?'err':'');
-  $('rInfo').textContent=c.rules_indicators+' indicator(s), '+c.rules_hashes+' hash(es) — '+c.rules_path;
-  if(!$('rules').value.trim())loadRules();}
+  $('uErr').className='sub '+(c.error?'err':'');}
 async function upd(action){
   $('uMsg').textContent=action==='apply'?'downloading, SHA-256 verifying, swapping…':'checking…';
   const r=await jpost('/api/update',{action});
@@ -1088,25 +977,6 @@ async function upd(action){
       (r.error?('note: '+r.error):'up to date ✓');}
   else{$('uMsg').textContent=r.ok?('\u2705 '+r.message):('failed: '+r.error);
     if(r.ok)loadUpdate();}}
-async function loadRules(){
-  const r=await jget('/api/rules');
-  $('rules').value=r.text||'{\n  "version": 1,\n  "indicators": [],\n  "hashes": []\n}';
-  $('rMsg').textContent=r.exists?('loaded current file → '+r.path):
-    ('no file yet — template shown → '+r.path);
-  $('rMsg').className='sub muted';}
-async function saveRules(){
-  const text=$('rules').value;
-  const r=await jpost('/api/update',{action:'save-rules',rules:text});
-  $('rMsg').textContent=r.ok?('saved & hot-loaded '+r.count+' rule(s) → '+r.path):
-    ('rejected: '+r.error);
-  $('rMsg').className='sub '+(r.ok?'ok':'err');
-  if(r.ok)loadUpdate();}
-async function reloadRules(){
-  const r=await jpost('/api/update',{action:'reload-rules'});
-  $('rMsg').textContent=r.ok?('reloaded '+r.count+' rule(s)'):('failed: '+r.error);
-  $('rMsg').className='sub '+(r.ok?'ok':'err');
-  if(r.ok)loadUpdate();}
-
 /* ---------- deep X-Ray link (?file=) ---------- */
 (function(){
   const f=new URLSearchParams(location.search).get('file');

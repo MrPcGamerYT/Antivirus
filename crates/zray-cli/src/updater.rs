@@ -2,7 +2,7 @@
 //! dashboard `GET/POST /api/update` bridge.
 //!
 //! 1. **Rules half** — hot-reload `custom-rules.json` into the running
-//!    engine with zero restart (`reload_rules` / `save_rules`).
+//!    engine with zero restart (`reload_rules`).
 //! 2. **Binary half** — query the GitHub Releases manifest, compare
 //!    semver against `CARGO_PKG_VERSION`, fetch `SHA256SUMS.txt`, verify
 //!    the downloaded asset with a built-in SHA-256, then atomically swap
@@ -11,7 +11,6 @@
 //! All verification helpers are pure functions covered by offline tests —
 //! CI never needs external network access.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -444,28 +443,6 @@ pub fn reload_rules() -> Result<usize, String> {
     zray_engine::rules::load_default_file().map_err(|e| e.to_string())
 }
 
-/// Persist `text` as the rules file and hot-load it. Returns rule count.
-pub fn save_rules(text: &str) -> Result<usize, String> {
-    save_rules_to(&zray_engine::rules::default_rules_path(), text)
-}
-
-pub fn save_rules_to(path: &Path, text: &str) -> Result<usize, String> {
-    // Validate before touching disk.
-    let count = zray_engine::rules::load_json(text).map_err(|e| e.to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("write rules: {e}"))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| format!("write rules: {e}"))?;
-        f.flush().map_err(|e| format!("write rules: {e}"))?;
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace rules file: {e}"))?;
-    Ok(count)
-}
-
 /// Called once at process start so scans see community rules immediately.
 pub fn bootstrap_rules() {
     match zray_engine::rules::load_default_file() {
@@ -578,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_save_reload_roundtrip() {
+    fn rules_file_load_and_scan() {
         let dir = std::env::temp_dir().join(format!("zray-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -586,11 +563,10 @@ mod tests {
         let text = r#"{"version":1,"indicators":[
             {"id":"t.1","pattern":"ZRAY_UPDATER_TEST_MARK",
              "verdict":"SuspiciousPacked","label":"updater roundtrip"}]}"#;
-        let n = save_rules_to(&path, text).expect("save");
-        assert_eq!(n, 1);
+        std::fs::write(&path, text).expect("write fixture");
         assert!(path.is_file());
-        // Reload from the same path (simulates `update --reload-rules`).
-        let n2 = zray_engine::rules::load_file(&path).expect("reload");
+        // Load from the same path (simulates `update --reload-rules`).
+        let n2 = zray_engine::rules::load_file(&path).expect("load");
         assert_eq!(n2, 1);
         let report = zray_engine::scan_bytes(None, b"contains ZRAY_UPDATER_TEST_MARK inside");
         assert_eq!(

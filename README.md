@@ -77,8 +77,7 @@ and opens the dashboard deep X-Ray view for that file.
    `zray.exe.old` first). Offline verification tests cover the whole path.
 2. **Rules half** — `custom-rules.json` (community stealer webhooks,
    indicator strings, known-bad BLAKE3 hashes) hot-loads into the engine at
-   runtime with **zero restart**; editable from the dashboard's
-   Updater & Rules panel.
+   runtime with **zero restart** (`zray update --reload-rules`).
 
 ### Official icon & version resource
 `assets/zray.svg` (animated Z-Pulse radar + laser sweep) and
