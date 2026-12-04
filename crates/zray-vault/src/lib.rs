@@ -6,13 +6,13 @@
 //! * Storage lives under `%ProgramData%\ZRay\Quarantine\` on Windows
 //!   (NTFS ACLs: Administrators & SYSTEM only) with a cross-platform
 //!   configurable fallback for testing (`ZRAY_VAULT_DIR`).
-//! * `restore_file` reverses the mask, verifies the Blake3 integrity hash,
-//!   recreates missing parent directories, and whitelists the hash in
-//!   `zray-cache` so the shield never re-quarantines it.
+//! * `restore_file` reverses the mask, verifies the Blake3 integrity hash
+//!   and recreates missing parent directories; whitelisting is the separate
+//!   `whitelist_file` action (hash trusted, entry stays in the vault).
 //! * `purge_file` zero-fills (shreds) the neutralized bytes before deletion.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -443,7 +443,7 @@ impl Vault {
     }
 
     /// Reverse neutralization and restore the file to `original_path`,
-    /// then whitelist its Blake3 hash in `zray-cache`.
+    /// The hash whitelist is a separate action (`whitelist_file`).
     pub fn restore_file(&self, id: &str) -> Result<PathBuf> {
         let meta = self.load_meta(id)?;
         let locked = self.locked_path(id);
@@ -471,7 +471,6 @@ impl Vault {
 
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0u8; 128 * 1024];
-        let mut restored_size: u64 = 0;
         loop {
             let n = src.read(&mut buf).map_err(|e| io_err(&locked, e))?;
             if n == 0 {
@@ -483,7 +482,6 @@ impl Vault {
             }
             hasher.update(&buf[..n]);
             dst.write_all(&buf[..n]).map_err(|e| io_err(&tmp, e))?;
-            restored_size += n as u64;
         }
         dst.sync_all().map_err(|e| io_err(&tmp, e))?;
         drop(dst);
@@ -504,24 +502,34 @@ impl Vault {
         })?;
         harden_path(original, false);
 
-        // Whitelist so the shield never re-quarantines this file.
-        let partial = zray_cache::partial_hash_file(original)
-            .map_err(|e| VaultError::Other(e.to_string()))?;
-        {
-            let mut cache = zray_cache::lock_global();
-            cache.whitelist_restored(&partial, &meta.file_hash, restored_size);
-            if let Err(e) = cache.flush_if_dirty() {
-                // Non-fatal: whitelist stays in memory for this session.
-                let _ = e;
-            }
-        }
-
         // Remove vault copies only after a fully verified restore.
         fs::remove_file(&locked).map_err(|e| io_err(&locked, e))?;
         let meta_path = self.meta_path(id);
         fs::remove_file(&meta_path).map_err(|e| io_err(&meta_path, e))?;
 
         Ok(original.clone())
+    }
+
+    /// Whitelist the quarantined file's Blake3 hash WITHOUT restoring it:
+    /// future scans skip it while the entry stays in the vault. Samples the
+    /// de-masked head/tail exactly like `zray_cache::partial_hash_file`
+    /// does for the restored original, so the keys match.
+    pub fn whitelist_file(&self, id: &str) -> Result<String> {
+        let meta = self.load_meta(id)?;
+        let locked = self.locked_path(id);
+        if !locked.exists() {
+            return Err(VaultError::NotFound(id.to_string()));
+        }
+        let partial = masked_partial_hash(&locked)?;
+        {
+            let mut cache = zray_cache::lock_global();
+            cache.whitelist_restored(&partial, &meta.file_hash, meta.file_size_bytes);
+            if let Err(e) = cache.flush_if_dirty() {
+                // Non-fatal: whitelist stays in memory for this session.
+                let _ = e;
+            }
+        }
+        Ok(partial)
     }
 
     /// Zero-fill (shred) the neutralized bytes, then delete both vault files.
@@ -584,9 +592,60 @@ pub fn restore_file(quarantine_id: &str) -> Result<PathBuf> {
     Vault::open_default()?.restore_file(quarantine_id)
 }
 
+/// `whitelist_file(quarantine_id) -> Result<PartialHash>` (default vault).
+pub fn whitelist_file(quarantine_id: &str) -> Result<String> {
+    Vault::open_default()?.whitelist_file(quarantine_id)
+}
+
 /// `purge_file(quarantine_id) -> Result<()>` (default vault).
 pub fn purge_file(quarantine_id: &str) -> Result<()> {
     Vault::open_default()?.purge_file(quarantine_id)
+}
+
+/// Blake3 head/tail sample of the DE-MASKED vault bytes — identical layout
+/// to `zray_cache::partial_hash_file` over the restored original.
+fn masked_partial_hash(path: &Path) -> Result<String> {
+    use zray_cache::{PARTIAL_HEAD, PARTIAL_TAIL};
+    let mut file = File::open(path).map_err(|e| io_err(path, e))?;
+    let len = file.metadata().map_err(|e| io_err(path, e))?.len();
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+
+    // Head sample (de-masked on the fly)
+    let mut remaining = len.min(PARTIAL_HEAD);
+    while remaining > 0 {
+        let chunk = remaining.min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..chunk]).map_err(|e| io_err(path, e))?;
+        if n == 0 {
+            break;
+        }
+        for b in &mut buf[..n] {
+            *b ^= NEUTRALIZE_MASK;
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+
+    // Tail sample (skip for tiny files already fully covered by the head)
+    if len > PARTIAL_HEAD {
+        let tail_start = len.saturating_sub(PARTIAL_TAIL);
+        file.seek(SeekFrom::Start(tail_start))
+            .map_err(|e| io_err(path, e))?;
+        let mut remaining = len - tail_start;
+        while remaining > 0 {
+            let chunk = remaining.min(buf.len() as u64) as usize;
+            let n = file.read(&mut buf[..chunk]).map_err(|e| io_err(path, e))?;
+            if n == 0 {
+                break;
+            }
+            for b in &mut buf[..n] {
+                *b ^= NEUTRALIZE_MASK;
+            }
+            hasher.update(&buf[..n]);
+            remaining -= n as u64;
+        }
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 #[cfg(test)]
@@ -654,12 +713,16 @@ mod tests {
         assert!(items[0].plain_text_reason.contains("CRITICAL THREAT"));
         assert_eq!(items[0].original_path, victim);
 
-        // Restore brings the exact bytes back and whitelists the hash
+        // Whitelist is its own action (entry stays quarantined for now)
+        vault.whitelist_file(&id).expect("whitelist");
+
+        // Restore brings the exact bytes back
         let restored = vault.restore_file(&id).expect("restore");
         assert_eq!(restored, victim);
         assert_eq!(fs::read(&victim).unwrap(), payload);
         assert!(!vault.locked_path(&id).exists());
         assert!(!vault.meta_path(&id).exists());
+        // The separately-recorded whitelist key matches the restored file
         let partial = zray_cache::partial_hash_file(&victim).unwrap();
         assert!(zray_cache::lock_global().is_whitelisted(&partial));
 

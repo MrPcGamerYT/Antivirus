@@ -42,7 +42,7 @@ cargo build --release
 | `zray update [--check\|--apply\|--reload-rules]` | Dual auto-updater: GitHub Releases manifest + SHA256SUMS.txt + built-in SHA-256 verification + atomic binary swap; or hot-reload `custom-rules.json` into the live engine (zero restart). |
 | `zray scan-memory [--json]` | Sweeps `/proc` (or ToolHelp on Windows): every process image + up to 16 loaded modules, plus unbacked executable-memory detection for injection/hollowing. |
 | `zray shield [paths...] [--report-only]` | `notify`-based filesystem shield: coalesces events (debounce), throttles scan batches, **deploys anti-ransomware canary decoys**, auto-quarantines threats, raises actionable toasts (**View Reason / Quarantine / Allow**), prints WMI `AntiVirusProduct` coexistence status at startup. |
-| `zray gui [--port 7878] [--no-open]` | Zero-dependency dark-mode WebUI: drag & drop / path scanner with explainable True-Cause cards, one-click vault restore & shred, live process inspector, shield/WSC status, and the 512×512 icon showcase. |
+| `zray gui [--port 7878] [--no-open]` | Zero-dependency dark-mode WebUI: drag & drop / path scanner with explainable True-Cause cards, one-click vault restore & shred, live process inspector, shield/WSC status. |
 | `zray test-verdicts` | Generates 12 simulated payloads **in memory** (no fixtures on disk) and proves the 4-profile matrix — including a mixed ZIP, a zip bomb, an RLO/`.LNK` bomb and a Discord-webhook stealer. |
 | `zray quarantine list [--json]` | Lists vault items (UUID, original path, ISO-8601 time, verdict, reason, blake3). |
 | `zray quarantine restore <ID>` | Reverses XOR neutralization, verifies blake3 integrity, restores to the original path (recreating parents), **whitelists the hash** so the shield never re-scans it. |
@@ -152,11 +152,12 @@ framework, no CDN:
 
 * drag & drop or path scanning with color-coded True-Cause cards and the full
   per-entry archive X-Ray table;
-* one-click vault **Restore & Whitelist** / **Shred**;
+* one-click vault with **separate Restore / Whitelist / Delete** actions,
+  multi-select bulk operations, and per-entry **Details** cards showing the
+  verdict + exact cause exactly like scan reports;
 * live process & memory inspector (same engine as `scan-memory`);
-* shield status, WSC/Defender coexistence line, cache-hit latency, canary
-  state, and the Icon Showcase (the 512×512 SDF master plus true-size
-  64/48/32/16 frames with download links).
+* shield status, WSC/Defender coexistence line, cache-hit latency, and
+  canary state.
 
 The server binds `0.0.0.0` (container/preview friendly) but rejects any POST
 whose `Origin` is neither same-host nor localhost, so a drive-by website

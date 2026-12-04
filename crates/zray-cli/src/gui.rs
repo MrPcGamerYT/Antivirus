@@ -315,7 +315,9 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 }
                 Err(e) => respond_json(&mut stream, "200 OK", &json!({"error": e.to_string()})),
             },
-            ("POST", "/api/vault/restore") | ("POST", "/api/vault/shred") => {
+            ("POST", "/api/vault/restore")
+            | ("POST", "/api/vault/whitelist")
+            | ("POST", "/api/vault/shred") => {
                 let parsed: Value = serde_json::from_slice(&req.body)
                     .unwrap_or_else(|_| json!({"id": ""}));
                 let id = parsed.get("id").and_then(|i| i.as_str()).unwrap_or("");
@@ -325,6 +327,8 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 }
                 let result = if req.path.ends_with("restore") {
                     zray_vault::restore_file(id).map(|p| p.display().to_string())
+                } else if req.path.ends_with("whitelist") {
+                    zray_vault::whitelist_file(id).map(|h| format!("whitelisted {h}"))
                 } else {
                     zray_vault::purge_file(id).map(|_| "shredded".to_string())
                 };
@@ -531,6 +535,9 @@ position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:14px}
 .brand b{display:block;font-size:16px;letter-spacing:.5px}
 .brand span{font-size:11px;color:var(--accent)}
 nav{display:flex;flex-direction:column;gap:4px}
+nav button svg{width:15px;height:15px;stroke:currentColor;fill:none;
+  stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  vertical-align:-3px;margin-right:7px}
 nav button{background:none;border:1px solid transparent;color:var(--dim);text-align:left;
 padding:9px 10px;border-radius:9px;cursor:pointer;font-size:13.5px}
 nav button:hover{background:#101830;color:var(--txt)}
@@ -557,17 +564,6 @@ padding:5px 11px;border-radius:99px;font-size:12px;color:var(--accent)}
 @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1}}
 h2{font-size:15px;margin-bottom:4px}
 .sub{color:var(--dim);font-size:12.5px;margin-bottom:14px}
-.iconsHero{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap}
-.iconsHero .master{background:radial-gradient(130% 130% at 30% 15%,#0B1322,#04060C);
-  border:1px solid var(--line);border-radius:18px;padding:18px;text-align:center}
-.iconsHero .master img{width:320px;height:320px;display:block;border-radius:14px}
-.iconsHero .cap{margin-top:10px;font-size:11.5px;color:var(--dim)}
-.iconRow{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
-.iconRow figure{margin:0;text-align:center;background:#04060C;
-  border:1px solid var(--line);border-radius:12px;padding:10px}
-.iconRow figcaption{margin-top:8px;font-size:11px;color:var(--dim)}
-.iconLinks a{color:var(--accent);margin-right:16px;font-size:13px}
-.iconLinks code{color:var(--txt)}
 .grid{display:grid;gap:14px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
 .drop{border:2px dashed #2C3856;border-radius:14px;padding:26px;text-align:center;color:var(--dim);
@@ -615,13 +611,12 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <div><b>Z-Ray</b><span>Z-Pulse Shield</span></div>
   </div>
   <nav id="nav">
-    <button data-p="overview" class="on">⌂ Overview</button>
-    <button data-p="smart">⚡ Smart Scan</button>
-    <button data-p="all">🌐 All Scan</button>
-    <button data-p="vault">🗄 Quarantine Vault</button>
-    <button data-p="procs">🧠 Process Inspector</button>
-    <button data-p="update">⬆ Updater &amp; Rules</button>
-    <button data-p="icon">🎨 Icon Showcase</button>
+    <button data-p="overview" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v8a1.5 1.5 0 0 1-1.5 1.5H14v-6h-4v6H5.5A1.5 1.5 0 0 1 4 19z"/></svg>Overview</button>
+    <button data-p="smart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 13.5h6L10.5 22 19 10.5h-6z"/></svg>Smart Scan</button>
+    <button data-p="all"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3c2.8 2.6 2.8 15.4 0 18M12 3c-2.8 2.6-2.8 15.4 0 18"/></svg>All Scan</button>
+    <button data-p="vault"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5V6M12 18v-2.5M8.5 12H6M18 12h-2.5"/></svg>Quarantine Vault</button>
+    <button data-p="procs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 2.5v4M14 2.5v4M10 17.5v4M14 17.5v4M2.5 10h4M2.5 14h4M17.5 10h4M17.5 14h4"/></svg>Process Inspector</button>
+    <button data-p="update"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 20h15"/></svg>Updater &amp; Rules</button>
   </nav>
   <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
 </aside>
@@ -638,41 +633,6 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <span class="chip" id="ver">v—</span>
   </div>
 </header>
-
-<!-- ======================= ICON SHOWCASE ======================= -->
-<section class="panel" id="p-icon">
-  <h2>Icon Showcase — the 512×512 SDF master</h2>
-  <div class="sub">Rendered by a dependency-free 4×4-supersampled (16× AA) signed-distance-field
-    shader: curved gothic shield, <code>exp(-d·0.08)</code> neon glow
-    <code>#00F5D4 → #00BBF9</code> with metallic bevel, obsidian armor gradient
-    <code>#141E33 → #060913</code> with Z-Pulse radar rings, chrome Z monogram with
-    drop-shadow + outer glow, and the piercing Z-Ray laser with radial lens flare.
-    The 512 master is box-downsampled into every smaller frame of
-    <code>assets/zray.ico</code> (PNG-compressed 256 + AA BMP 64/48/32/16).</div>
-  <div class="card iconsHero">
-    <div class="master">
-      <img src="/icon.png" alt="Z-Ray icon — 512×512 master render"/>
-      <div class="cap">/icon.png · assets/zray.png · 512×512 RGBA (48–205 KB)</div>
-    </div>
-    <div>
-      <div class="iconRow">
-        <figure><img src="/icon.png" width="64" height="64" alt="64 px frame"/><figcaption>64 px</figcaption></figure>
-        <figure><img src="/icon.png" width="48" height="48" alt="48 px frame"/><figcaption>48 px</figcaption></figure>
-        <figure><img src="/icon.png" width="32" height="32" alt="32 px frame"/><figcaption>32 px</figcaption></figure>
-        <figure><img src="/icon.png" width="16" height="16" alt="16 px frame"/><figcaption>16 px</figcaption></figure>
-      </div>
-      <p class="sub" style="margin-top:16px">Above, the browser box-downsamples the 512 master for
-        the small frames — the same filter that baked the dedicated frames inside
-        <code>zray.ico</code>. The vector twin <code>/logo.svg</code> keeps the identical
-        geometry at any DPI.</p>
-      <p class="iconLinks">
-        <a href="/icon.png" download="zray-512.png">⬇ zray.png · 512</a>
-        <a href="/favicon.ico" download="zray.ico">⬇ zray.ico</a>
-        <a href="/logo.svg" download="zray.svg">⬇ zray.svg</a>
-      </p>
-    </div>
-  </div>
-</section>
 
 <!-- ======================= OVERVIEW ======================= -->
 <section class="panel on" id="p-overview">
@@ -911,24 +871,48 @@ function renderProgress(p){
 async function cancelScan(){await jpost('/api/scan/cancel',{});}
 
 /* ---------- vault ---------- */
+let vaultItems=[],vaultDetail=null;
 async function loadVault(){
   const v=await jget('/api/vault');
   if(!Array.isArray(v))return;
+  vaultItems=v;renderVault();}
+function renderVault(){
   const tb=$('vaultTable').querySelector('tbody');
   const all=$('vAll'); if(all)all.checked=false;
-  if(!v.length){tb.innerHTML='<tr><td colspan="5" class="muted">vault is empty — nothing quarantined</td></tr>';
+  if(!vaultItems.length){tb.innerHTML='<tr><td colspan="5" class="muted">vault is empty — nothing quarantined</td></tr>';
     $('vMsg').textContent='';return;}
-  tb.innerHTML=v.map(it=>'<tr><td><input type="checkbox" class="vChk" value="'+
-    esc(it.quarantine_id)+'" onchange="vaultCount()"/></td><td>'+esc(it.quarantine_id)+
-    '</td><td>'+esc(it.original_path)+
-    '</td><td>'+esc(it.reason||'—')+'</td><td>'+
-    '<button class="mini ghost" onclick="restore(\''+esc(it.quarantine_id)+'\')">Restore &amp; whitelist</button> '+
-    '<button class="mini danger" onclick="shred(\''+esc(it.quarantine_id)+'\')">Delete</button></td></tr>').join('');
+  let html='';
+  vaultItems.forEach(it=>{
+    const id=it.quarantine_id,v=esc(it.detection_verdict||'—');
+    html+='<tr><td><input type="checkbox" class="vChk" value="'+esc(id)+'" onchange="vaultCount()"/></td>'+
+      '<td>'+esc(id)+'</td><td>'+esc(it.original_path)+'</td>'+
+      '<td><span class="v '+v+'">'+v+'</span> '+esc(it.plain_text_reason||'—')+'</td><td>'+
+      '<button class="mini ghost" onclick="restore(\''+esc(id)+'\')">Restore</button> '+
+      '<button class="mini ghost" onclick="whitelist(\''+esc(id)+'\')">Whitelist</button> '+
+      '<button class="mini danger" onclick="shred(\''+esc(id)+'\')">Delete</button> '+
+      '<button class="mini ghost" onclick="vaultDetail(\''+esc(id)+'\')">Details</button></td></tr>';
+    if(vaultDetail===id){
+      html+='<tr><td colspan="5"><div class="result">'+[
+        'verdict   : <span class="v '+v+'">'+v+'</span>',
+        'cause     : '+esc(it.plain_text_reason||'—'),
+        'when      : '+esc(it.timestamp||'—'),
+        'hash      : '+esc(it.file_hash||'—'),
+        'size      : '+(it.file_size_bytes!=null?it.file_size_bytes+' bytes':'—'),
+        'file name : '+esc(it.file_name||'—'),
+        'target    : '+esc(it.original_path)
+      ].join('\n')+'</div></td></tr>';}
+  });
+  tb.innerHTML=html;
   $('vMsg').textContent='';}
+function vaultDetail(id){vaultDetail=(vaultDetail===id?null:id);renderVault();}
 async function restore(id){
   const r=await jpost('/api/vault/restore',{id});
   alert(r.ok?('restored: '+r.detail):('failed: '+(r.error||'')));
   loadVault();refresh();}
+async function whitelist(id){
+  const r=await jpost('/api/vault/whitelist',{id});
+  alert(r.ok?('whitelisted — future scans skip it (still in vault)'):('failed: '+(r.error||'')));
+  loadVault();}
 async function shred(id){
   if(!confirm('Permanently shred this quarantined file?'))return;
   const r=await jpost('/api/vault/shred',{id});
