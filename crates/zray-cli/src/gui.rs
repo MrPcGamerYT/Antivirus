@@ -37,7 +37,7 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
 
     let url = format!("http://127.0.0.1:{port}/");
     println!("Z-Ray dashboard → {url}");
-    println!("  drag & drop files, scan paths, manage the vault, run self-tests");
+    println!("  drag & drop files, scan paths, manage the vault");
     if open_browser {
         open_default_browser_inner(&url);
     }
@@ -417,22 +417,6 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     Err(e) => respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e})),
                 }
             }
-            ("POST", "/api/selftest") => {
-                let results = crate::run_selftest();
-                let passed = results.iter().filter(|r| r.pass).count();
-                let value = json!({
-                    "passed": passed,
-                    "total": results.len(),
-                    "results": results.iter().map(|r| json!({
-                        "name": r.name,
-                        "expected": r.expected.label(),
-                        "got": r.got.label(),
-                        "pass": r.pass,
-                        "cause": r.cause,
-                    })).collect::<Vec<_>>(),
-                });
-                respond_json(&mut stream, "200 OK", &value);
-            }
             ("POST", "/api/scan/smart") => match crate::scanmode::start_smart() {
                 Ok(job) => respond_json(
                     &mut stream,
@@ -740,7 +724,6 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <button data-p="procs">🧠 Process Inspector</button>
     <button data-p="alerts">🔔 Notification Lab</button>
     <button data-p="update">⬆ Updater &amp; Rules</button>
-    <button data-p="selftest">🧪 X-Ray Self-Test</button>
     <button data-p="icon">🎨 Icon Showcase</button>
   </nav>
   <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
@@ -937,17 +920,6 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
   </div>
 </section>
 
-<!-- ======================= SELF-TEST ======================= -->
-<section class="panel" id="p-selftest">
-  <h2>🧪 X-Ray Self-Test — 12 in-memory payloads</h2>
-  <div class="sub">Generates real simulated malware families in RAM and asserts every verdict
-    of the True-Cause matrix (zero disk writes, zero false positives).</div>
-  <div class="card">
-    <div class="row" style="margin-top:0"><button onclick="selftest()">▶ Run 12 payload tests</button></div>
-    <pre id="stOut" style="margin-top:10px">not run yet</pre>
-  </div>
-</section>
-
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1134,14 +1106,6 @@ async function reloadRules(){
   $('rMsg').textContent=r.ok?('reloaded '+r.count+' rule(s)'):('failed: '+r.error);
   $('rMsg').className='sub '+(r.ok?'ok':'err');
   if(r.ok)loadUpdate();}
-
-/* ---------- self-test ---------- */
-async function selftest(){
-  $('stOut').textContent='running 12 in-memory payloads…';
-  const r=await jpost('/api/selftest',{});
-  $('stOut').textContent=(r.results||[]).map(x=>(x.ok?'✓':'✗')+' '+x.name+
-    (x.ok?'':('  → got '+x.actual+' want '+x.expected))).join('\n')+
-    '\n\n'+(r.summary||JSON.stringify(r));}
 
 /* ---------- deep X-Ray link (?file=) ---------- */
 (function(){
