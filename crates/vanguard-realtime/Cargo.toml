@@ -1,0 +1,17 @@
+[package]
+name = "vanguard-realtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vanguard-engine.workspace = true
+vanguard-cache.workspace = true
+vanguard-vault.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

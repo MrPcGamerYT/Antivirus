@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vanguard-engine",
+    "crates/vanguard-cache",
+    "crates/vanguard-vault",
+    "crates/vanguard-realtime",
+    "crates/vanguard-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["VanguardAV Engineering"]
+repository = "https://github.com/MrPcGamerYT/Antivirus"
+
+[workspace.dependencies]
+goblin = { version = "0.9", default-features = false, features = ["pe32", "pe64", "std", "alloc"] }
+memmap2 = "0.9"
+blake3 = { version = "1.5", default-features = false, features = ["std"] }
+aho-corasick = "1.1"
+base64 = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+notify = { version = "6.1", default-features = false }
+walkdir = "2.5"
+libc = "0.2"
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "color"] }
+uuid = { version = "1.16", default-features = false, features = ["v4", "serde", "std"] }
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Antimalware",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+    "Data_Xml_Dom",
+    "UI_Notifications",
+] }
+
+vanguard-engine = { path = "crates/vanguard-engine" }
+vanguard-cache = { path = "crates/vanguard-cache" }
+vanguard-vault = { path = "crates/vanguard-vault" }
+vanguard-realtime = { path = "crates/vanguard-realtime" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
