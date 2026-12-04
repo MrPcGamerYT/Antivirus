@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ;  Z-Ray — native Windows installer (NSIS)
 ; ----------------------------------------------------------------------------
 ;  Build (on Windows or with makensis available):
@@ -9,7 +9,8 @@
 ;    * %ProgramFiles%\ZRay\zray.exe   (system-wide, admin)
 ;    * Start Menu shortcut "Z-Ray"
 ;    * Desktop shortcut
-;    * "Scan with Z-Ray (Explainable X-Ray)" context menu for files AND folders
+;    * "🛡️ Scan with Z-Ray X-Ray" context menus (files/folders/archives →
+;      `zray scan --context-scan` → Cyber-HUD popup + dashboard deep X-Ray view)
 ;    * Add/Remove Programs (Uninstall) entry with a full uninstaller
 ;    * optionally adds the install dir to the system PATH
 ;
@@ -21,13 +22,25 @@
 
 !define PRODUCT_NAME        "Z-Ray"
 !define PRODUCT_PUBLISHER   "Team Z-Lag"
-!define PRODUCT_VERSION     "0.2.0"
+!define PRODUCT_VERSION     "0.3.0"
 !define PRODUCT_EXE         "zray.exe"
 !define PRODUCT_UNINST_KEY  "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay"
 !define PRODUCT_CTX_MENU    "Software\Classes\*\shell\ZRay"
 !define PRODUCT_CTX_DIR     "Software\Classes\Directory\shell\ZRay"
 
+; --- Version info (Explorer → Properties) -----------------
+VIProductVersion "${PRODUCT_VERSION}.0"
+VIAddVersionKey "ProductName"      "Z-Ray Antivirus & Z-Pulse Shield"
+VIAddVersionKey "FileDescription"  "Z-Ray Antivirus & Z-Pulse Shield by Team Z-Lag"
+VIAddVersionKey "CompanyName"      "Team Z-Lag"
+VIAddVersionKey "LegalCopyright"   "Copyright (c) Team Z-Lag"
+VIAddVersionKey "ProductVersion"   "${PRODUCT_VERSION}"
+VIAddVersionKey "FileVersion"      "${PRODUCT_VERSION}.0"
+VIAddVersionKey "OriginalFilename" "ZRay-Setup-x86_64.exe"
+
 Name "${PRODUCT_NAME}"
+Icon "..\assets\zray.ico"
+UninstallIcon "..\assets\zray.ico"
 OutFile "ZRay-Setup-${PRODUCT_VERSION}.exe"
 InstallDir "$PROGRAMFILES64\ZRay"
 InstallDirRegKey HKLM "Software\ZRay" "InstallDir"
@@ -36,8 +49,8 @@ Unicode True
 SetCompressor /SOLID lzma
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${NSISDIR}\Contrib\Graphics\Icons\modern-install.ico"
-!define MUI_UNICON "${NSISDIR}\Contrib\Graphics\Icons\modern-uninstall.ico"
+!define MUI_ICON "..\assets\zray.ico"
+!define MUI_UNICON "..\assets\zray.ico"
 ; Dark-ish brand colors
 !define MUI_INSTFILESPAGES_COLORS "000000|FFFFFF"
 
@@ -62,28 +75,32 @@ Section "Z-Ray (required)" SEC_MAIN
   ; --- Core binary --------------------------------------------------------
   SetOutPath "$INSTDIR"
   File "..\target\release\${PRODUCT_EXE}"
+  File "..\assets\zray.ico"
 
   ; --- Start Menu + Desktop shortcuts -------------------------------------
   CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
-  CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui"
+  CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
   CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Uninstall.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortCut "$DESKTOP\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui"
+  CreateShortCut "$DESKTOP\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
 
   ; --- Context menu: Scan with Z-Ray (files + folders) --------------
-  WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "" "Scan with Z-Ray (Explainable X-Ray)"
-  WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "Icon" "$INSTDIR\${PRODUCT_EXE}"
-  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan \"%1\""
-  WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "" "Scan with Z-Ray (Explainable X-Ray)"
-  WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "Icon" "$INSTDIR\${PRODUCT_EXE}"
-  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "" "🛡️ Scan with Z-Ray X-Ray"
+  WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "" "🛡️ Scan with Z-Ray X-Ray"
+  WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
 
   ; Archive associations (.zip/.7z/.rar) get the X-Ray menu too
-  WriteRegStr HKCR ".zip\shell\ZRay" "" "Scan with Z-Ray (Explainable X-Ray)"
-  WriteRegStr HKCR ".zip\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan \"%1\""
-  WriteRegStr HKCR ".7z\shell\ZRay" "" "Scan with Z-Ray (Explainable X-Ray)"
-  WriteRegStr HKCR ".7z\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan \"%1\""
-  WriteRegStr HKCR ".rar\shell\ZRay" "" "Scan with Z-Ray (Explainable X-Ray)"
-  WriteRegStr HKCR ".rar\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan \"%1\""
+  WriteRegStr HKCR ".zip\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
+  WriteRegStr HKCR ".zip\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR ".zip\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".7z\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
+  WriteRegStr HKCR ".7z\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR ".7z\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".rar\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
+  WriteRegStr HKCR ".rar\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR ".rar\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
 
   ; Auto-start the Z-Pulse tray shield at logon (all users)
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" "\"$INSTDIR\${PRODUCT_EXE}\" tray"
@@ -137,6 +154,7 @@ Section "Uninstall"
 
   ; --- Files --------------------------------------------------------------
   Delete "$INSTDIR\${PRODUCT_EXE}"
+  Delete "$INSTDIR\zray.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

@@ -126,23 +126,24 @@ fn windows_post_install(dir: &Path, installed_exe: &Path) -> Result<(), String> 
     let exe_s = installed_exe.display().to_string().replace('/', "\\");
     let quoted = format!("\"{exe_s}\"");
 
-    // --- Explorer context menus: files, folders AND archives -------------
-    let ctx_label = "Scan with Z-Ray (Explainable X-Ray)";
-    let mut classes: Vec<String> = vec![
-        r"*\shell\ZRay".to_string(),
-        r"Directory\shell\ZRay".to_string(),
+    // --- Explorer context menus (spec §3): files/folders + archives ------
+    let ctx_label = "\u{1F6E1}\u{FE0F} Scan with Z-Ray X-Ray";
+    let arch_label = "Scan Inside Archive with Z-Ray X-Ray";
+    let icon = format!("{quoted},0");
+    let mut classes: Vec<(String, &'static str)> = vec![
+        (r"*\shell\ZRay".to_string(), ctx_label),
+        (r"Directory\shell\ZRay".to_string(), ctx_label),
     ];
-    // Spec: also on .zip / .7z / .rar (plus tar/gz for completeness).
     for ext in ["zip", "7z", "rar", "tar", "tgz", "gz"] {
-        classes.push(format!(r".{ext}\shell\ZRay"));
+        classes.push((format!(r".{ext}\shell\ZRay"), arch_label));
     }
-    for class in &classes {
-        let _ = reg(&["ADD", class, "/ve", "/d", ctx_label, "/f"]);
-        let _ = reg(&["ADD", class, "/v", "Icon", "/d", &quoted, "/f"]);
-        let cmd = format!("{quoted} scan \"%1\"");
+    for (class, label) in &classes {
+        let _ = reg(&["ADD", class, "/ve", "/d", label, "/f"]);
+        let _ = reg(&["ADD", class, "/v", "Icon", "/d", &icon, "/f"]);
+        let cmd = format!("{quoted} scan --context-scan \"%1\"");
         let _ = reg(&["ADD", &format!("{class}\\command"), "/ve", "/d", &cmd, "/f"]);
     }
-    println!("✓ context menu: {ctx_label} (files, folders, archives)");
+    println!("✓ context menu: {ctx_label} + {arch_label} (files, folders, archives)");
 
     // --- Auto-start the Z-Pulse tray shield at logon ---------------------
     let tray_cmd = format!("{quoted} tray");

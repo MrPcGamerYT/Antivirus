@@ -19,6 +19,7 @@ pub mod lnk;
 pub mod matrix;
 pub mod pe;
 pub mod report;
+pub mod rules;
 pub mod script;
 pub mod signatures;
 pub mod sim;
@@ -264,6 +265,19 @@ fn scan_bytes_inner(path: Option<PathBuf>, bytes: &[u8], in_archive: bool) -> Sc
     }
     if let Some(detail) = &lnk_detail {
         detected_behaviors.push(detail.clone());
+    }
+
+    // --- Hot-reloadable community rules (custom-rules.json) ---------------
+    // Matches only ever raise the verdict and always explain themselves.
+    if let Some(hit) = crate::rules::match_external(&blake3_hash, bytes) {
+        detected_behaviors.insert(
+            0,
+            format!("Community rule {}: {}", hit.id, hit.label),
+        );
+        if crate::rules::rank(hit.verdict) > crate::rules::rank(verdict) {
+            verdict = hit.verdict;
+            exact_cause = hit.label;
+        }
     }
     // Stable de-duplication after insertions
     {

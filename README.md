@@ -36,6 +36,10 @@ cargo build --release
 | Command | What it does |
 | --- | --- |
 | `zray scan <path> [--json] [--quiet]` | Walks files (skips `.git`, `target`, `node_modules`), scans each with the engine + cache, prints verdict, exact cause, behaviors, PE/script/**archive** metadata and timing. Exit `1` if threats found. |
+| `zray scan --smart` | ⚡ Three-stage scan with live telemetry: ① live process & memory-hollowing sweep, ② startup/persistence (Run keys, Startup folders, scheduled tasks/cron), ③ high-risk drop zones (Downloads/Desktop/TEMP/local bins, archives X-Rayed inside). |
+| `zray scan --all [root]` | 🌐 Full recursive sweep with bounded parallelism (≤8 threads), virtual-fs skipping (`/proc /sys /dev /run /snap`), cache-backed 47µs re-scans, in-RAM archive X-Ray. |
+| `zray scan --context-scan <path>` | Explorer right-click entry: scans, pops the Cyber-HUD notification with action buttons, opens the dashboard deep X-Ray view for that file. |
+| `zray update [--check\|--apply\|--reload-rules]` | Dual auto-updater: GitHub Releases manifest + SHA256SUMS.txt + built-in SHA-256 verification + atomic binary swap; or hot-reload `custom-rules.json` into the live engine (zero restart). |
 | `zray scan-memory [--json]` | Sweeps `/proc` (or ToolHelp on Windows): every process image + up to 16 loaded modules, plus unbacked executable-memory detection for injection/hollowing. |
 | `zray shield [paths...] [--report-only]` | `notify`-based filesystem shield: coalesces events (debounce), throttles scan batches, **deploys anti-ransomware canary decoys**, auto-quarantines threats, raises actionable toasts (**View Reason / Quarantine / Allow**), prints WMI `AntiVirusProduct` coexistence status at startup. |
 | `zray gui [--port 7878] [--no-open]` | Zero-dependency dark-mode WebUI: drag & drop / path scanner with explainable True-Cause cards, one-click vault restore & shred, live process inspector, shield/WSC status, one-click 12-case self-test. |
@@ -46,6 +50,43 @@ cargo build --release
 | `zray install` / `zray uninstall` | Native installer logic inside the binary (see below); wrapped by the NSIS script in `installer/`. |
 
 Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) · `3` runtime error.
+
+## Phase 3 — Z-Pulse Command Center (v0.3.0)
+
+### ⚡ Smart Scan & 🌐 All Scan (CLI + dashboard)
+Two multi-stage modes with real-time progress telemetry — `files_scanned`,
+`files_per_sec`, `cache_hits`, `threats_found`, `notices_found`,
+`current_path`, `percent` and cancellation — exposed as
+`POST /api/scan/smart`, `POST /api/scan/all`, `GET /api/scan/progress`,
+`POST /api/scan/cancel` and rendered live in the dashboard with a
+Z-Pulse animated header indicator.
+
+### 🛡️ Explorer right-click → Cyber-HUD deep X-Ray
+`zray install` / the NSIS installer register **"🛡️ Scan with Z-Ray X-Ray"**
+on files & folders and **"Scan Inside Archive with Z-Ray X-Ray"** on
+`.zip/.7z/.rar/.tar/.tgz/.gz` — each runs `zray scan --context-scan "%1"`
+which scans the target, fires the custom Cyber-HUD popup with plain-English
+verdict + action buttons (quarantine / whitelist / shred / open dashboard)
+and opens the dashboard deep X-Ray view for that file.
+
+### ⬆ Dual auto-updater
+`zray update` (and `GET/POST /api/update`):
+1. **Binary half** — GitHub Releases `latest` manifest → semver compare vs
+   `CARGO_PKG_VERSION` → `SHA256SUMS.txt` → built-in SHA-256 (pure Rust,
+   FIPS 180-4) → atomic swap (Windows renames the running `zray.exe` to
+   `zray.exe.old` first). Offline verification tests cover the whole path.
+2. **Rules half** — `custom-rules.json` (community stealer webhooks,
+   indicator strings, known-bad BLAKE3 hashes) hot-loads into the engine at
+   runtime with **zero restart**; editable from the dashboard's
+   Updater & Rules panel.
+
+### Official icon & version resource
+`assets/zray.svg` (animated Z-Pulse radar + laser sweep) and
+`assets/zray.ico` (16/32/48/64/256 RGBA) — obsidian hexagonal shield,
+neon cyan-emerald border, radar rings, stylized Z. `build.rs` embeds the
+icon + `VERSIONINFO` ("Z-Ray Antivirus & Z-Pulse Shield by Team Z-Lag")
+into `zray.exe` on Windows; the NSIS setup carries the same icon and
+version keys.
 
 ## Phase 2 — Advanced X-Ray features
 
@@ -105,7 +146,7 @@ and is unit-tested against real PE/script/archive payloads.
 * Z-Ray excludes its own executable (it embeds EICAR + AMSI symbols on purpose);
 * restored files are hash-whitelisted so the vault can never create a scan loop.
 
-## GUI dashboard (`zray gui`)
+## GUI dashboard (`zray gui`) — Cyber Command Center
 
 Single embedded HTML/CSS/JS page served from the binary — no Electron, no
 framework, no CDN:

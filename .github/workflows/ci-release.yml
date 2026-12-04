@@ -87,7 +87,7 @@ jobs:
       - name: Stripped LTO release build
         run: cargo build --release
 
-      - name: Package ZRay-Portable-Windows-x64.zip
+      - name: Package ZRay-Portable-Windows-x64.zip + raw self-update asset
         shell: bash
         run: |
           stage="dist/ZRay-Portable-Windows-x64"
@@ -95,6 +95,8 @@ jobs:
           cp target/release/zray.exe "$stage/"
           cp README.md "$stage/" 2>/dev/null || true
           7z a dist/ZRay-Portable-Windows-x64.zip "$stage/*"
+          # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
+          cp target/release/zray.exe dist/zray-windows-x64.exe
 
       - name: Compile ZRay-Setup-x86_64.exe (NSIS)
         shell: bash
@@ -137,14 +139,16 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo build --release
-      - name: Package zray-linux-x86_64.tar.gz + SHA256
+      - name: Package zray-linux-x86_64.tar.gz + raw self-update asset
         run: |
-          stage="dist/zray-linux-x86_64"
+          stage="dist/zray-linux-x86_64-pkg"
           mkdir -p "$stage"
-          cp target/release/zray "$stage/"
+          cp target/release/zray "$stage/zray"
           cp README.md "$stage/" 2>/dev/null || true
-          tar -czf dist/zray-linux-x86_64.tar.gz -C dist zray-linux-x86_64
-          cd dist && sha256sum zray-linux-x86_64.tar.gz > SHA256SUMS-linux.txt
+          tar -czf dist/zray-linux-x86_64.tar.gz -C dist zray-linux-x86_64-pkg
+          # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
+          cp target/release/zray dist/zray-linux-x86_64
+          cd dist && sha256sum zray-linux-x86_64.tar.gz zray-linux-x86_64 > SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@v4
         with:
           name: linux-package
@@ -194,6 +198,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/ZRay-Setup-x86_64.exe dist/ZRay-Portable-Windows-x64.zip dist/zray-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
+            gh release create "$TAG" dist/ZRay-Setup-x86_64.exe dist/ZRay-Portable-Windows-x64.zip dist/zray-windows-x64.exe dist/zray-linux-x86_64 dist/zray-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
               --title "Z-Ray ${TAG} — by Team Z-Lag" --notes "$NOTES"
           fi

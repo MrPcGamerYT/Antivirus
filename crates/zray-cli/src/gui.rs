@@ -20,6 +20,8 @@ struct AppState {
     started: Instant,
     scans: AtomicUsize,
     last_scan: Mutex<Option<Value>>,
+    /// Serialises `POST /api/update action=apply` self-updates.
+    update_lock: Mutex<()>,
 }
 
 pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
@@ -30,13 +32,14 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
         started: Instant::now(),
         scans: AtomicUsize::new(0),
         last_scan: Mutex::new(None),
+        update_lock: Mutex::new(()),
     });
 
     let url = format!("http://127.0.0.1:{port}/");
     println!("Z-Ray dashboard → {url}");
     println!("  drag & drop files, scan paths, manage the vault, run self-tests");
     if open_browser {
-        open_default_browser(&url);
+        open_default_browser_inner(&url);
     }
 
     for stream in listener.incoming() {
@@ -49,7 +52,11 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn open_default_browser(url: &str) {
+pub(crate) fn open_browser_url(url: &str) {
+    open_default_browser_inner(url)
+}
+
+fn open_default_browser_inner(url: &str) {
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
@@ -426,13 +433,155 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 });
                 respond_json(&mut stream, "200 OK", &value);
             }
+            ("POST", "/api/scan/smart") => match crate::scanmode::start_smart() {
+                Ok(job) => respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({"ok": true, "id": job.id()}),
+                ),
+                Err(e) => respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e})),
+            },
+            ("POST", "/api/scan/all") => {
+                let parsed: Value = serde_json::from_slice(&req.body)
+                    .unwrap_or_else(|_| json!({"root": "/"}));
+                let root = parsed
+                    .get("root")
+                    .and_then(|r| r.as_str())
+                    .unwrap_or("/")
+                    .to_string();
+                match crate::scanmode::start_all(std::path::PathBuf::from(root)) {
+                    Ok(job) => respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({"ok": true, "id": job.id()}),
+                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e}))
+                    }
+                }
+            }
+            ("GET", "/api/scan/progress") => match crate::scanmode::progress() {
+                Some(p) => {
+                    let value = serde_json::to_value(p)
+                        .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                    respond_json(&mut stream, "200 OK", &value);
+                }
+                None => respond_json(&mut stream, "200 OK", &json!({"running": false})),
+            },
+            ("POST", "/api/scan/cancel") => respond_json(
+                &mut stream,
+                "200 OK",
+                &json!({"ok": crate::scanmode::cancel()}),
+            ),
+            ("GET", "/api/rules") => {
+                let path = zray_engine::rules::default_rules_path();
+                let (text, exists) = match std::fs::read_to_string(&path) {
+                    Ok(t) => (t, true),
+                    Err(_) => (
+                        "{\n  \"version\": 1,\n  \"indicators\": [],\n  \"hashes\": []\n}\n"
+                            .to_string(),
+                        false,
+                    ),
+                };
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({
+                        "path": path.display().to_string(),
+                        "exists": exists,
+                        "text": text,
+                    }),
+                );
+            }
+            ("GET", "/api/update") => {
+                let check = crate::updater::check();
+                let value = serde_json::to_value(check)
+                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                respond_json(&mut stream, "200 OK", &value);
+            }
+            ("POST", "/api/update") => {
+                let parsed: Value = serde_json::from_slice(&req.body)
+                    .unwrap_or_else(|_| json!({"action": "check"}));
+                let action = parsed
+                    .get("action")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("check");
+                match action {
+                    "check" => {
+                        let value = serde_json::to_value(crate::updater::check())
+                            .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                        respond_json(&mut stream, "200 OK", &value);
+                    }
+                    "apply" => {
+                        let _guard = state.update_lock.lock();
+                        match crate::updater::apply() {
+                            Ok(msg) => respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({"ok": true, "message": msg}),
+                            ),
+                            Err(e) => respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({"ok": false, "error": e}),
+                            ),
+                        }
+                    }
+                    "save-rules" => {
+                        let rules = parsed.get("rules").and_then(|r| r.as_str()).unwrap_or("");
+                        match crate::updater::save_rules(rules) {
+                            Ok(n) => respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({
+                                    "ok": true,
+                                    "count": n,
+                                    "path": zray_engine::rules::default_rules_path()
+                                        .display().to_string(),
+                                }),
+                            ),
+                            Err(e) => respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({"ok": false, "error": e}),
+                            ),
+                        }
+                    }
+                    "reload-rules" => match crate::updater::reload_rules() {
+                        Ok(n) => respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({"ok": true, "count": n}),
+                        ),
+                        Err(e) => respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({"ok": false, "error": e}),
+                        ),
+                    },
+                    other => respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({"error": format!("unknown action {other}")}),
+                    ),
+                }
+            }
             _ => respond_json(&mut stream, "404 Not Found", &json!({"error": "unknown api"})),
         }
         return Ok(());
     }
 
+    // ---- Brand assets: animated logo + favicon ---------------------------
+    let route = req.path.split('?').next().unwrap_or(&req.path).to_string();
+    if req.method == "GET"
+        && matches!(route.as_str(), "/favicon.svg" | "/favicon.ico" | "/logo.svg")
+    {
+        respond(&mut stream, "200 OK", "image/svg+xml", FAVICON_SVG.as_bytes());
+        return Ok(());
+    }
+
     // ---- Dashboard page --------------------------------------------------
-    if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
+    if req.method == "GET" && (route == "/" || route == "/index.html") {
         respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes());
         return Ok(());
     }
@@ -462,264 +611,542 @@ fn percent_decode(s: &str) -> String {
 // The dashboard (single embedded page)
 // ---------------------------------------------------------------------------
 
+static FAVICON_SVG: &str = r##"<!DOCTYPE svg SYSTEM "about:legacy-compat">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="neon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#00BBF9" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9FF7FF" stop-opacity="1"/>
+      <stop offset="1" stop-color="#00F5D4" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="hexclip"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath>
+  </defs>
+  <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
+  <g clip-path="url(#hexclip)">
+    <circle cx="32" cy="32" r="8" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.35"/>
+    <circle cx="32" cy="32" r="14" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.22"/>
+    <circle cx="32" cy="32" r="20" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.12"/>
+    <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#neon)" stroke-width="5"
+          stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="-64" y="30.2" width="64" height="3.2" fill="url(#beam)">
+      <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/>
+    </rect>
+  </g>
+  <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none"
+        stroke="url(#neon)" stroke-width="3" stroke-linejoin="round"/>
+</svg>"##;
+
 static PAGE: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Z-Ray — Dashboard</title>
+<title>Z-Ray — Z-Pulse Command Center</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
 <style>
-:root{--bg:#0b0f1a;--panel:#141a2a;--line:#232b41;--txt:#dbe4ff;--dim:#8b96b8;
---accent:#38bdf8;--green:#34d399;--amber:#fbbf24;--orange:#fb923c;--red:#f43f5e;--violet:#a78bfa}
-*{box-sizing:border-box}
-body{margin:0;background:linear-gradient(160deg,#0b0f1a,#0e1526 60%,#0b0f1a);
-color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif;min-height:100vh}
-header{display:flex;align-items:center;gap:14px;padding:16px 26px;
-border-bottom:1px solid var(--line);background:rgba(13,18,32,.85);backdrop-filter:blur(6px);
-position:sticky;top:0;z-index:5}
-.logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--accent),var(--violet));
-display:grid;place-items:center;font-weight:800;color:#06101d;font-size:16px}
-h1{font-size:17px;margin:0;letter-spacing:.4px}
-.sub{color:var(--dim);font-size:12px}
-.spacer{flex:1}
-.pill{background:#18213a;border:1px solid var(--line);border-radius:999px;padding:5px 12px;
-font-size:12px;color:var(--dim)}
-main{display:grid;grid-template-columns:1.6fr 1fr;gap:18px;padding:20px 26px;max-width:1280px;margin:0 auto}
-@media(max-width:960px){main{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
-box-shadow:0 8px 26px rgba(0,0,0,.35)}
-.card h2{margin:0 0 12px;font-size:13px;text-transform:uppercase;letter-spacing:1.4px;color:var(--dim)}
-.row{display:flex;gap:10px;flex-wrap:wrap}
-input[type=text]{flex:1;min-width:220px;background:#0d1322;border:1px solid var(--line);
-color:var(--txt);border-radius:10px;padding:11px 13px;font-size:14px;outline:none}
-input[type=text]:focus{border-color:var(--accent)}
-button{background:linear-gradient(135deg,#0ea5e9,#2563eb);border:0;color:white;font-weight:600;
-border-radius:10px;padding:11px 16px;cursor:pointer;font-size:14px}
-button:hover{filter:brightness(1.12)}
-button.ghost{background:#1b2440;border:1px solid var(--line);color:var(--txt);font-weight:500}
-button.danger{background:linear-gradient(135deg,#e11d48,#be123c)}
-button.mini{padding:6px 10px;font-size:12px;border-radius:8px}
-.drop{border:2px dashed #2c3856;border-radius:14px;padding:26px;text-align:center;color:var(--dim);
-margin-top:12px;transition:.15s}
-.drop.hot{border-color:var(--accent);color:var(--accent);background:rgba(56,189,248,.06)}
-.badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;
-letter-spacing:.6px}
-.b-clean{background:rgba(52,211,153,.15);color:var(--green);border:1px solid rgba(52,211,153,.4)}
-.b-notice{background:rgba(251,191,36,.13);color:var(--amber);border:1px solid rgba(251,191,36,.4)}
-.b-pack{background:rgba(251,146,60,.14);color:var(--orange);border:1px solid rgba(251,146,60,.4)}
-.b-threat{background:rgba(244,63,94,.15);color:var(--red);border:1px solid rgba(244,63,94,.45)}
-.result{margin-top:14px;background:#0d1322;border:1px solid var(--line);border-radius:12px;padding:14px}
-.result .path{font-weight:700;font-size:14px;word-break:break-all}
-.cause{color:#c7d2fe;margin:8px 0;font-size:13px}
-ul.beh{margin:6px 0 0;padding-left:18px;color:var(--dim);font-size:12.5px}
-ul.beh li{margin:2px 0}
+:root{--bg:#070A12;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
+--accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:radial-gradient(1200px 700px at 80% -10%,#0E1A33 0%,var(--bg) 55%);
+color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif;display:grid;
+grid-template-columns:224px 1fr;min-height:100vh}
+aside{background:rgba(9,13,24,.92);border-right:1px solid var(--line);padding:16px 12px;
+position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:14px}
+.brand{display:flex;gap:10px;align-items:center}
+.brand svg{width:38px;height:38px}
+.brand b{display:block;font-size:16px;letter-spacing:.5px}
+.brand span{font-size:11px;color:var(--accent)}
+nav{display:flex;flex-direction:column;gap:4px}
+nav button{background:none;border:1px solid transparent;color:var(--dim);text-align:left;
+padding:9px 10px;border-radius:9px;cursor:pointer;font-size:13.5px}
+nav button:hover{background:#101830;color:var(--txt)}
+nav button.on{background:linear-gradient(90deg,rgba(0,245,212,.12),rgba(0,187,249,.06));
+border-color:#1E3A5F;color:var(--accent)}
+.sidefoot{margin-top:auto;font-size:11px;color:var(--dim);border-top:1px solid var(--line);padding-top:10px}
+main{padding:0 26px 40px}
+header{display:flex;align-items:center;gap:14px;padding:16px 0 14px;border-bottom:1px solid var(--line);
+margin-bottom:18px;flex-wrap:wrap}
+header .logo{width:44px;height:44px}
+header h1{font-size:18px;font-weight:650}
+header h1 span{color:var(--dim);font-weight:400;font-size:13px}
+.pulse{display:flex;align-items:center;gap:7px;background:#0B1426;border:1px solid var(--line);
+padding:5px 11px;border-radius:99px;font-size:12px;color:var(--accent)}
+.pulse i{width:9px;height:9px;border-radius:50%;background:var(--accent);animation:zp 1.4s infinite}
+.pulse.scan i{background:var(--accent2);animation:zp .5s infinite}
+.pulse.alert i{background:var(--danger);animation:zp .3s infinite}
+.pulse.paused i{background:#64748B;animation:none}
+@keyframes zp{0%{box-shadow:0 0 0 0 rgba(0,245,212,.55)}70%{box-shadow:0 0 0 9px rgba(0,245,212,0)}100%{box-shadow:0 0 0 0 rgba(0,245,212,0)}}
+.chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.chip{background:#0B1426;border:1px solid var(--line);border-radius:8px;padding:4px 9px;font-size:11.5px;color:var(--dim)}
+.panel{display:none;animation:fade .18s ease}
+.panel.on{display:block}
+@keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1}}
+h2{font-size:15px;margin-bottom:4px}
+.sub{color:var(--dim);font-size:12.5px;margin-bottom:14px}
+.grid{display:grid;gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.drop{border:2px dashed #2C3856;border-radius:14px;padding:26px;text-align:center;color:var(--dim);
+transition:.15s;cursor:pointer}
+.drop.hot{border-color:var(--accent);color:var(--accent);background:rgba(0,245,212,.05)}
+.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+input,textarea{background:#0A1020;border:1px solid var(--line);color:var(--txt);border-radius:9px;
+padding:9px 11px;font:13px inherit;min-width:0}
+input:focus,textarea:focus{outline:none;border-color:#24507A}
+textarea{width:100%;min-height:150px;font-family:ui-monospace,monospace;font-size:12px}
+button{background:linear-gradient(135deg,#083B44,#0A4A66);border:1px solid #17556A;color:#B9FFF4;
+border-radius:9px;padding:9px 14px;cursor:pointer;font-size:13px}
+button:hover{border-color:var(--accent);color:#fff}
+button.ghost{background:#0C1526;border-color:var(--line);color:var(--dim)}
+button.danger{background:#3A1020;border-color:#7A2038;color:#FFB3C0}
+button:disabled{opacity:.5;cursor:not-allowed}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:14px}
+.stat{background:#0A1020;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat b{display:block;font-size:17px;color:var(--accent)}
+.stat span{font-size:11px;color:var(--dim)}
+.bar{height:14px;background:#0A1020;border:1px solid var(--line);border-radius:99px;overflow:hidden;position:relative}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));
+transition:width .3s}
+.bar em{position:absolute;inset:0;text-align:center;font-size:10px;line-height:14px;color:#DFF9FF;font-style:normal}
+.findings{margin-top:10px;font-size:12.5px;color:#FFC9D4;white-space:pre-wrap;word-break:break-word}
+.result{margin-top:14px;background:#0A1020;border:1px solid var(--line);border-radius:12px;padding:14px;
+white-space:pre-wrap;word-break:break-word;font-size:12.5px;max-height:420px;overflow:auto}
+.v{font-weight:700}
+.v.MaliciousThreat{color:var(--danger)}.v.SuspiciousPacked{color:#FF7A93}
+.v.NoticeUnlicensedApp,.v.NoticeSystemOptimizer{color:var(--gold)}
+.v.Clean,.v.CleanOpenSource{color:var(--ok)}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
-th{color:var(--dim);text-align:left;font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line)}
-td{padding:8px;border-bottom:1px solid #1b2338;vertical-align:top;word-break:break-all}
-.stat{background:#0d1322;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-.stat .k{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:1px}
-.stat .v{font-size:19px;font-weight:700;margin-top:3px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.wsc{font-size:12px;color:var(--dim);background:#0d1322;border:1px solid var(--line);
-border-radius:10px;padding:10px 12px;margin-top:10px}
-.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
-.muted{color:var(--dim);font-size:12px}
-.ok{color:var(--green)}.bad{color:var(--red)}
-footer{color:var(--dim);text-align:center;padding:18px;font-size:12px}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:11.5px}
+pre{background:#0A1020;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;
+font-size:12px;white-space:pre-wrap;word-break:break-word}
+.muted{color:var(--dim)}
+.ok{color:var(--ok)}.err{color:var(--danger)}
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">Z</div>
-  <div><h1>Z-Ray</h1><div class="sub">Explainable X-Ray dashboard · zero Electron</div></div>
-  <div class="spacer"></div>
-  <div class="pill" id="uptime">booting…</div>
-  <div class="pill" id="vaultPill">vault: –</div>
-  <button class="ghost mini" onclick="refresh()">↻ refresh</button>
-</header>
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="n" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/></linearGradient>
+        <clipPath id="c"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath></defs>
+      <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
+      <g clip-path="url(#c)">
+        <circle cx="32" cy="32" r="9" fill="none" stroke="#00BBF9" opacity=".3"/>
+        <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#n)" stroke-width="5"
+              stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="-64" y="30.2" width="64" height="3.2" fill="#9FF7FF" opacity=".85">
+          <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/></rect>
+      </g>
+      <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none" stroke="url(#n)"
+            stroke-width="3" stroke-linejoin="round"/>
+    </svg>
+    <div><b>Z-Ray</b><span>Z-Pulse Shield</span></div>
+  </div>
+  <nav id="nav">
+    <button data-p="overview" class="on">⌂ Overview</button>
+    <button data-p="smart">⚡ Smart Scan</button>
+    <button data-p="all">🌐 All Scan</button>
+    <button data-p="vault">🗄 Quarantine Vault</button>
+    <button data-p="procs">🧠 Process Inspector</button>
+    <button data-p="alerts">🔔 Notification Lab</button>
+    <button data-p="update">⬆ Updater &amp; Rules</button>
+    <button data-p="selftest">🧪 X-Ray Self-Test</button>
+  </nav>
+  <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
+</aside>
 <main>
-  <section>
+<header>
+  <svg class="logo" viewBox="0 0 64 64" aria-label="Z-Ray logo">
+    <defs><linearGradient id="hn" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/></linearGradient>
+      <linearGradient id="hb" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#00BBF9" stop-opacity="0"/>
+        <stop offset=".5" stop-color="#9FF7FF" stop-opacity="1"/>
+        <stop offset="1" stop-color="#00F5D4" stop-opacity="0"/></linearGradient>
+      <clipPath id="hc"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath></defs>
+    <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
+    <g clip-path="url(#hc)">
+      <circle cx="32" cy="32" r="8" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".35"/>
+      <circle cx="32" cy="32" r="14" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".22"/>
+      <circle cx="32" cy="32" r="20" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".12"/>
+      <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#hn)" stroke-width="5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="-64" y="30.2" width="64" height="3.2" fill="url(#hb)">
+        <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/></rect>
+    </g>
+    <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none" stroke="url(#hn)"
+          stroke-width="3" stroke-linejoin="round"/>
+  </svg>
+  <h1>Z-Ray <span>· Cyber Command Center</span></h1>
+  <div class="pulse" id="pulse"><i></i><span id="pulseTxt">Z-Pulse: idle</span></div>
+  <div class="chips">
+    <span class="chip" id="uptime">up —</span>
+    <span class="chip" id="scans">0 scans</span>
+    <span class="chip" id="wsc">WSC —</span>
+    <span class="chip" id="canary">canary —</span>
+    <span class="chip" id="ver">v—</span>
+  </div>
+</header>
+
+<!-- ======================= OVERVIEW ======================= -->
+<section class="panel on" id="p-overview">
+  <h2>Overview — drag &amp; drop X-Ray</h2>
+  <div class="sub">Drop any file (archives are X-Rayed entry-by-entry in RAM) or type a path.</div>
+  <div class="card">
+    <div class="drop" id="drop">drag &amp; drop any file here — .zip / .7z / .rar / .tar.gz are opened in RAM</div>
+    <div class="row">
+      <input id="path" placeholder="/path/to/file-or-folder  (Enter to scan)" style="flex:1"/>
+      <button onclick="scanPath()">⚡ Scan</button>
+    </div>
+    <div id="result"></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="sScans">0</b><span>scans served</span></div>
+    <div class="stat"><b id="sLast">—</b><span>last verdict</span></div>
+    <div class="stat"><b id="sVault">0</b><span>quarantined</span></div>
+    <div class="stat"><b id="sRules">0</b><span>community rules</span></div>
+  </div>
+</section>
+
+<!-- ======================= SMART SCAN ======================= -->
+<section class="panel" id="p-smart">
+  <h2>⚡ Smart Scan</h2>
+  <div class="sub">Stage 1: live process &amp; memory-hollowing sweep · Stage 2: startup/persistence
+    (Run keys, Startup folders, scheduled tasks/cron) · Stage 3: high-risk drop zones
+    (Downloads, Desktop, TEMP, local bins — archives X-Rayed inside).</div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <button id="btnSmart" onclick="startScan('smart')">▶ Run Smart Scan</button>
+      <button class="danger" onclick="cancelScan()">✕ Cancel</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><b class="js-files">0</b><span>files scanned</span></div>
+      <div class="stat"><b class="js-fps">0/s</b><span>files per second</span></div>
+      <div class="stat"><b class="js-cache">0</b><span>cache hits (47µs skips)</span></div>
+      <div class="stat"><b class="js-threats">0</b><span>threats</span></div>
+      <div class="stat"><b class="js-notices">0</b><span>notices</span></div>
+      <div class="stat"><b class="js-elapsed">0s</b><span>elapsed</span></div>
+    </div>
+    <div class="row"><div class="bar" style="flex:1"><i class="js-bar"></i><em class="js-pct">0%</em></div></div>
+    <div class="sub" style="margin:8px 0 0"><span class="js-stage">idle</span> · <span class="js-cur">—</span></div>
+    <div class="findings js-findings"></div>
+  </div>
+</section>
+
+<!-- ======================= ALL SCAN ======================= -->
+<section class="panel" id="p-all">
+  <h2>🌐 All Scan</h2>
+  <div class="sub">Full recursive sweep with bounded parallelism, virtual-fs skipping
+    (/proc /sys /dev /run), cache-backed instant re-scans, and in-RAM archive X-Ray.</div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <input id="allRoot" value="/" style="flex:1" placeholder="root path (e.g. C:\ or /home)"/>
+      <button id="btnAll" onclick="startScan('all')">▶ Run All Scan</button>
+      <button class="danger" onclick="cancelScan()">✕ Cancel</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><b class="js-files">0</b><span>files scanned</span></div>
+      <div class="stat"><b class="js-fps">0/s</b><span>files per second</span></div>
+      <div class="stat"><b class="js-cache">0</b><span>cache hits</span></div>
+      <div class="stat"><b class="js-threats">0</b><span>threats</span></div>
+      <div class="stat"><b class="js-notices">0</b><span>notices</span></div>
+      <div class="stat"><b class="js-elapsed">0s</b><span>elapsed</span></div>
+    </div>
+    <div class="row"><div class="bar" style="flex:1"><i class="js-bar"></i><em class="js-pct">0%</em></div></div>
+    <div class="sub" style="margin:8px 0 0"><span class="js-stage">idle</span> · <span class="js-cur">—</span></div>
+    <div class="findings js-findings"></div>
+  </div>
+</section>
+
+<!-- ======================= VAULT ======================= -->
+<section class="panel" id="p-vault">
+  <h2>🗄 Quarantine Vault</h2>
+  <div class="sub">Isolated files are moved to the ZRay vault — restore &amp; whitelist brings them
+    back without ever being re-flagged.</div>
+  <div class="card">
+    <table id="vaultTable"><thead><tr><th>ID</th><th>Original path</th><th>Reason</th><th></th></tr></thead>
+      <tbody><tr><td colspan="4" class="muted">loading…</td></tr></tbody></table>
+  </div>
+</section>
+
+<!-- ======================= PROCESSES ======================= -->
+<section class="panel" id="p-procs">
+  <h2>🧠 Process Inspector</h2>
+  <div class="sub">Every running process and loaded module, audited against the True-Cause matrix.</div>
+  <div class="card">
+    <div class="row" style="margin-top:0"><button onclick="scanProcs()">↻ Re-audit processes</button></div>
+    <table id="procTable" style="margin-top:10px"><thead><tr><th>PID</th><th>Name</th><th>Path</th><th>Verdict</th><th>Findings</th></tr></thead>
+      <tbody><tr><td colspan="5" class="muted">press re-audit</td></tr></tbody></table>
+  </div>
+</section>
+
+<!-- ======================= ALERTS ======================= -->
+<section class="panel" id="p-alerts">
+  <h2>🔔 Notification Lab — custom Cyber-HUD</h2>
+  <div class="sub">These are the real custom notifications (never Windows toasts): borderless,
+    focus-stealing-free, hover-pause countdown, color-coded per verdict.</div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <button onclick="preview('threat')">Threat card</button>
+      <button onclick="preview('unlicensed')">Unlicensed card</button>
+      <button onclick="preview('optimizer')">Optimizer card</button>
+      <button onclick="preview('clean')">Clean card</button>
+    </div>
+    <div class="result" id="notifyPreview" style="display:none"></div>
+    <div class="sub" id="notifyInfo" style="margin-top:8px"></div>
+  </div>
+</section>
+
+<!-- ======================= UPDATE ======================= -->
+<section class="panel" id="p-update">
+  <h2>⬆ Dual Auto-Updater</h2>
+  <div class="sub">Half 1: GitHub release binary (SHA-256 verified, atomic swap).
+    Half 2: <code>custom-rules.json</code> hot-reload into the live engine — zero restart.</div>
+  <div class="grid" style="grid-template-columns:1fr 1fr">
     <div class="card">
-      <h2>Live file &amp; archive scanner</h2>
-      <div class="row">
-        <input id="path" type="text" placeholder="Absolute path to a file or directory…"/>
-        <button onclick="scanPath()">Scan path</button>
+      <h2 style="font-size:13.5px">Engine binary</h2>
+      <div class="stats" style="grid-template-columns:1fr 1fr">
+        <div class="stat"><b id="uCur">—</b><span>installed</span></div>
+        <div class="stat"><b id="uLatest">—</b><span>latest release</span></div>
       </div>
-      <div class="drop" id="drop">
-        drag &amp; drop any file here — archives are X-Rayed in RAM
-        (zip · gzip/tar · 7z · rar, zip-bomb shield, password auto-unlock)
+      <div class="sub" style="margin-top:8px" id="uAsset">asset —</div>
+      <div class="sub" id="uErr"></div>
+      <div class="row" style="margin-top:0">
+        <button onclick="upd('check')">↻ Check now</button>
+        <button onclick="upd('apply')">⬇ Download &amp; verify (SHA-256)</button>
       </div>
-      <div id="result"></div>
+      <div class="sub" id="uMsg" style="margin-top:8px"></div>
     </div>
-    <div class="card" style="margin-top:18px">
-      <h2>Quarantine vault</h2>
-      <div id="vault">loading…</div>
-    </div>
-    <div class="card" style="margin-top:18px">
-      <h2>Process &amp; memory inspector</h2>
-      <div class="row" style="margin-bottom:10px">
-        <button class="ghost" onclick="scanProcs()">Scan running processes</button>
-        <span class="muted" id="procInfo"></span>
-      </div>
-      <div id="procs"></div>
-    </div>
-  </section>
-  <section>
     <div class="card">
-      <h2>Shield &amp; engine status</h2>
-      <div class="grid2">
-        <div class="stat"><div class="k">Scans this session</div><div class="v" id="scans">0</div></div>
-        <div class="stat"><div class="k">Vault items</div><div class="v" id="vaultN">0</div></div>
-        <div class="stat"><div class="k">Engine</div><div class="v" id="ver">–</div></div>
-        <div class="stat"><div class="k">Last hit</div><div class="v" id="last">none</div></div>
+      <h2 style="font-size:13.5px">Community rules — custom-rules.json</h2>
+      <div class="sub" id="rInfo">—</div>
+      <textarea id="rules" spellcheck="false" placeholder='{"version":1,"indicators":[],"hashes":[]}'></textarea>
+      <div class="row" style="margin-top:0">
+        <button onclick="saveRules()">💾 Save &amp; hot-reload</button>
+        <button class="ghost" onclick="reloadRules()">↻ Reload from disk</button>
+        <button class="ghost" onclick="loadRules()">⇩ Load current</button>
       </div>
-      <div class="wsc" id="wsc">Windows Security Center: …</div>
-      <div class="wsc">Ransomware canary: <span class="mono" id="canary">–</span> — any touch of the decoy
-      raises a high-priority alert and isolates it.</div>
-      <div class="row" style="margin-top:10px">
-        <button class="ghost" onclick="previewNotify()">🔔 Test Custom Z-Ray Notification</button>
-        <span class="muted" id="notifyInfo"></span>
-      </div>
-      <pre id="notifyPreview" class="mono muted" style="display:none;margin:8px 0 0;white-space:pre-wrap"></pre>
+      <div class="sub" id="rMsg" style="margin-top:8px"></div>
     </div>
-    <div class="card" style="margin-top:18px">
-      <h2>Verdict matrix self-test</h2>
-      <div class="row">
-        <button onclick="selftest()">Run 12 in-memory payload tests</button>
-        <span class="muted" id="stInfo"></span>
-      </div>
-      <div id="stResults" style="margin-top:10px"></div>
-    </div>
-    <div class="card" style="margin-top:18px">
-      <h2>Legend</h2>
-      <div class="row">
-        <span class="badge b-clean">CLEAN</span><span class="badge b-clean">OPEN-SOURCE</span>
-        <span class="badge b-notice">UNLICENSED</span><span class="badge b-notice">OPTIMIZER</span>
-        <span class="badge b-pack">SUSPICIOUS</span><span class="badge b-threat">THREAT</span>
-      </div>
-      <p class="muted" style="margin-top:10px">Intent is separated from capability: unsigned FOSS,
-      safe patchers and registry optimizers are explained — never falsely flagged.
-      Trojanized cracks, stealers, ransomware, RATs and miners are caught as
-      <b>MaliciousThreat</b> with the exact cause.</p>
-    </div>
-  </section>
-</main>
-<footer>Z-Ray · open-source · no telemetry · local-only dashboard</footer>
+  </div>
+</section>
+
+<!-- ======================= SELF-TEST ======================= -->
+<section class="panel" id="p-selftest">
+  <h2>🧪 X-Ray Self-Test — 12 in-memory payloads</h2>
+  <div class="sub">Generates real simulated malware families in RAM and asserts every verdict
+    of the True-Cause matrix (zero disk writes, zero false positives).</div>
+  <div class="card">
+    <div class="row" style="margin-top:0"><button onclick="selftest()">▶ Run 12 payload tests</button></div>
+    <pre id="stOut" style="margin-top:10px">not run yet</pre>
+  </div>
+</section>
+
 <script>
 const $=id=>document.getElementById(id);
-function badge(v){
-  if(v==='Clean'||v==='CleanOpenSource')return '<span class="badge b-clean">'+v+'</span>';
-  if(v==='NoticeUnlicensedApp'||v==='NoticeSystemOptimizer')return '<span class="badge b-notice">'+v+'</span>';
-  if(v==='SuspiciousPacked')return '<span class="badge b-pack">'+v+'</span>';
-  return '<span class="badge b-threat">'+v+'</span>';
-}
-function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function jget(u){const r=await fetch(u);return r.json();}
 async function jpost(u,body,headers){const r=await fetch(u,{method:'POST',
   headers:Object.assign({'Content-Type':'application/json'},headers||{}),
-  body:typeof body==='string'?body:JSON.stringify(body||{})});return r.json();}
+  body:body===undefined?'{}':(typeof body==='string'?body:JSON.stringify(body))});
+  return r.json();}
+
+/* ---------- navigation ---------- */
+document.getElementById('nav').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.querySelectorAll('.panel').forEach(p=>p.classList.remove('on'));
+  $('p-'+b.dataset.p).classList.add('on');
+  if(b.dataset.p==='vault')loadVault();
+  if(b.dataset.p==='update')loadUpdate();
+});
+
+/* ---------- status / Z-Pulse ---------- */
+function setPulse(mode,txt){const p=$('pulse');p.className='pulse'+(mode?' '+mode:'');
+  $('pulseTxt').textContent=txt;}
+async function refresh(){
+  const s=await jget('/api/status');
+  $('uptime').textContent='up '+s.uptime_secs+'s';
+  $('scans').textContent=s.scans+' scans';
+  $('sScans').textContent=s.scans;
+  $('wsc').textContent='Security Center: '+s.wsc;
+  $('canary').textContent='canary: '+s.canary;
+  $('ver').textContent='v'+s.version;
+  $('sidefoot').innerHTML='Z-Ray v'+s.version+' · by Team Z-Lag<br/>Zero Lag. Zero False Positives.';
+  if(s.last_scan){$('sLast').textContent=s.last_scan.verdict;
+    $('sLast').className='v '+s.last_scan.verdict;}
+  const pr=await jget('/api/scan/progress');
+  if(pr&&pr.running){renderProgress(pr);
+    setPulse(pr.mode==='smart'?'scan':'scan','Z-Pulse: scanning '+pr.mode+' — '+Math.round(pr.percent)+'%');}
+  $('sVault').textContent=(await jget('/api/vault')).length;
+  loadVault();}
+
+/* ---------- single-path scan + drag&drop ---------- */
 function renderReport(r){
-  if(r.error){$('result').innerHTML='<div class="result bad">'+esc(r.error)+'</div>';return;}
-  let h='<div class="result"><div class="path">'+esc((r.target_path||'<memory>')+' ('+r.file_size+' B)')+
-    ' &nbsp; '+badge(r.verdict)+
-    (r.served_from_cache?' <span class="muted">cache &lt;50µs</span>':'')+
-    ' <span class="muted">'+r.scan_duration_microseconds+'µs</span></div>'+
-    '<div class="cause">'+esc(r.exact_cause_summary)+'</div>';
-  if(r.archive_metadata){
-    const a=r.archive_metadata;
-    h+='<div class="muted" style="margin-top:6px">X-Ray ('+esc(a.format)+'): '+a.entries.length+
-      ' entries'+(a.bomb_detected?' — <b class="bad">BOMB SHIELD</b>':'')+
-      (a.auto_unlocked_with?' — unlocked with password <span class="mono">'+esc(a.auto_unlocked_with)+'</span>':'')+'</div>';
-    h+='<table><tr><th>inner file</th><th>verdict</th><th>cause</th></tr>';
-    for(const e of a.entries){h+='<tr><td class="mono">'+esc(e.name)+'</td><td>'+badge(e.verdict)+
-      '</td><td class="muted">'+esc(e.cause)+'</td></tr>';}
-    h+='</table>';
-  }
+  if(r.error){$('result').innerHTML='<div class="result err">'+esc(r.error)+'</div>';return;}
+  const lines=[];
+  lines.push('target    : '+(r.target_path||'<memory>'));
+  lines.push('verdict   : <span class="v '+r.verdict+'">'+esc(r.verdict)+'</span>');
+  lines.push('cause     : '+esc(r.exact_cause_summary));
   if(r.detected_behaviors&&r.detected_behaviors.length){
-    h+='<ul class="beh">'+r.detected_behaviors.map(b=>'<li>'+esc(b)+'</li>').join('')+'</ul>';}
-  h+='</div>';
-  $('result').innerHTML=h;
-}
+    lines.push('behaviors :');r.detected_behaviors.forEach(b=>lines.push('  • '+esc(b)));}
+  if(r.network_indicators&&r.network_indicators.length){
+    lines.push('network   : '+r.network_indicators.map(esc).join(', '));}
+  if(r.archive_metadata){
+    lines.push('archive   : '+esc(r.archive_metadata.format)+' · '+
+      r.archive_metadata.entries.length+' entries'+
+      (r.archive_metadata.bomb_detected?' · BOMB SHIELD':''));
+    (r.archive_metadata.entries||[]).forEach(e=>{
+      lines.push('  → '+esc(e.name)+' ['+esc(e.verdict)+'] '+esc(e.cause));});}
+  lines.push('hash      : '+(r.blake3_hash||'').slice(0,32)+'…');
+  lines.push('scanned in : '+r.scan_duration_microseconds+'µs'+
+    (r.served_from_cache?' (cache hit ✓)':''));
+  $('result').innerHTML='<div class="result">'+lines.join('\n')+'</div>';}
 async function scanPath(){
-  const p=$('path').value.trim();if(!p)return;
-  $('result').innerHTML='<div class="result muted">scanning…</div>';
-  renderReport(await jpost('/api/scan',{path:p}));
-}
+  const p=$('path').value.trim(); if(!p){return;}
+  $('result').innerHTML='<div class="result muted">X-Raying '+esc(p)+' …</div>';
+  renderReport(await jpost('/api/scan',{path:p}));}
 async function upload(name,bytes){
   $('result').innerHTML='<div class="result muted">scanning dropped file…</div>';
   const r=await fetch('/api/upload',{method:'POST',
-    headers:{'X-Filename':encodeURIComponent(name)},body:bytes});
-  renderReport(await r.json());
-}
+    headers:{'Content-Type':'application/octet-stream','x-filename':encodeURIComponent(name)},
+    body:bytes});
+  renderReport(await r.json());}
 const drop=$('drop');
 drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('hot');});
 drop.addEventListener('dragleave',()=>drop.classList.remove('hot'));
 drop.addEventListener('drop',async e=>{e.preventDefault();drop.classList.remove('hot');
-  const f=e.dataTransfer.files[0];if(!f)return;
-  if(f.size>64*1024*1024){$('result').innerHTML='<div class="result bad">file exceeds the 64 MB in-RAM budget</div>';return;}
+  const f=e.dataTransfer.files[0]; if(!f)return;
   upload(f.name,await f.arrayBuffer());});
+$('path').addEventListener('keydown',e=>{if(e.key==='Enter')scanPath();});
+
+/* ---------- smart / all scans + live progress ---------- */
+async function startScan(kind){
+  const body=kind==='all'?{root:$('allRoot').value.trim()||'/'}:{};
+  const r=await jpost('/api/scan/'+kind,body);
+  if(!r.ok){alert('cannot start: '+r.error);return;}
+  document.querySelectorAll('.js-findings').forEach(e=>e.textContent='');
+  setPulse('scan','Z-Pulse: scanning '+kind+'…');
+  pollProgress();}
+let pollTimer=null;
+async function pollProgress(){
+  if(pollTimer)return;
+  const tick=async()=>{
+    const p=await jget('/api/scan/progress');
+    if(p&&p.running){renderProgress(p);
+      setPulse('scan','Z-Pulse: '+p.stage+' — '+Math.round(p.percent)+'%');}
+    else{clearInterval(pollTimer);pollTimer=null;
+      if(p&&p.id){renderProgress(Object.assign({},p,{running:false}));
+        setPulse('','Z-Pulse: idle');refresh();}
+      else setPulse('','Z-Pulse: idle');}};
+  pollTimer=setInterval(tick,700); tick();}
+function renderProgress(p){
+  document.querySelectorAll('.js-files').forEach(e=>e.textContent=p.files_scanned);
+  document.querySelectorAll('.js-fps').forEach(e=>e.textContent=Math.round(p.files_per_sec)+'/s');
+  document.querySelectorAll('.js-cache').forEach(e=>e.textContent=p.cache_hits);
+  document.querySelectorAll('.js-threats').forEach(e=>e.textContent=p.threats_found);
+  document.querySelectorAll('.js-notices').forEach(e=>e.textContent=p.notices_found);
+  document.querySelectorAll('.js-elapsed').forEach(e=>e.textContent=p.elapsed_secs.toFixed(1)+'s');
+  document.querySelectorAll('.js-bar').forEach(e=>e.style.width=p.percent.toFixed(1)+'%');
+  document.querySelectorAll('.js-pct').forEach(e=>e.textContent=p.percent.toFixed(1)+'%');
+  document.querySelectorAll('.js-stage').forEach(e=>e.textContent=p.stage+(p.running?'':' · done'));
+  document.querySelectorAll('.js-cur').forEach(e=>e.textContent=p.current_path||'—');
+  document.querySelectorAll('.js-findings').forEach(e=>{
+    e.textContent=(p.findings||[]).join('\n');});}
+async function cancelScan(){await jpost('/api/scan/cancel',{});}
+
+/* ---------- vault ---------- */
 async function loadVault(){
   const v=await jget('/api/vault');
-  $('vaultPill').textContent='vault: '+(Array.isArray(v)?v.length:'?');
-  if(!Array.isArray(v)||!v.length){$('vault').innerHTML='<span class="muted">vault is empty — no quarantined files</span>';return;}
-  let h='<table><tr><th>file</th><th>verdict / reason</th><th>when</th><th></th></tr>';
-  for(const it of v){h+='<tr><td><b>'+esc(it.file_name)+'</b><div class="mono muted">'+esc(it.quarantine_id)+'</div>'+
-    '<div class="muted">'+esc(it.original_path)+'</div></td>'+
-    '<td>'+badge(it.detection_verdict)+'<div class="muted">'+esc(it.plain_text_reason)+'</div></td>'+
-    '<td class="muted">'+esc(it.timestamp)+'</td><td>'+
+  if(!Array.isArray(v))return;
+  const tb=$('vaultTable').querySelector('tbody');
+  if(!v.length){tb.innerHTML='<tr><td colspan="4" class="muted">vault is empty — nothing quarantined</td></tr>';return;}
+  tb.innerHTML=v.map(it=>'<tr><td>'+esc(it.quarantine_id)+'</td><td>'+esc(it.original_path)+
+    '</td><td>'+esc(it.reason||'—')+'</td><td>'+
     '<button class="mini ghost" onclick="restore(\''+esc(it.quarantine_id)+'\')">Restore &amp; whitelist</button> '+
-    '<button class="mini danger" onclick="shred(\''+esc(it.quarantine_id)+'\')">Shred</button></td></tr>';}
-  h+='</table>';$('vault').innerHTML=h;
-}
+    '<button class="mini danger" onclick="shred(\''+esc(it.quarantine_id)+'\')">Shred</button></td></tr>').join('');}
 async function restore(id){
   const r=await jpost('/api/vault/restore',{id});
-  alert(r.ok?('Restored: '+r.detail+'\nHash whitelisted — no re-scan loop.'):( 'Failed: '+r.error));
+  alert(r.ok?('restored: '+r.detail):('failed: '+(r.error||'')));
   loadVault();refresh();}
 async function shred(id){
-  if(!confirm('Permanently zero-fill and delete this item?'))return;
+  if(!confirm('Permanently shred this quarantined file?'))return;
   const r=await jpost('/api/vault/shred',{id});
-  alert(r.ok?'Shredded.':('Failed: '+r.error));
+  alert(r.ok?'shredded':('failed: '+(r.error||'')));
   loadVault();refresh();}
+
+/* ---------- processes ---------- */
 async function scanProcs(){
-  $('procInfo').textContent='sweeping processes…';
   const rows=await jpost('/api/processes',{});
-  $('procInfo').textContent=Array.isArray(rows)?rows.length+' processes inspected':'';
-  if(!Array.isArray(rows)){$('procs').innerHTML='<span class="muted">'+esc(rows.error||'error')+'</span>';return;}
-  const interesting=rows.filter(r=>r.verdict!=='Clean'||(r.findings&&r.findings.length));
-  if(!interesting.length){$('procs').innerHTML='<span class="ok">all inspected processes clean — no hidden modules, no unbacked executable memory</span>';return;}
-  let h='<table><tr><th>pid</th><th>process</th><th>verdict</th><th>findings</th></tr>';
-  for(const r of interesting){h+='<tr><td>'+r.pid+'</td><td>'+esc(r.process_name)+
-    (r.image_path?'<div class="mono muted">'+esc(r.image_path)+'</div>':'')+'</td><td>'+badge(r.verdict)+
-    '</td><td class="muted">'+(r.findings||[]).map(esc).join('<br>')+'</td></tr>';}
-  h+='</table>';$('procs').innerHTML=h;}
-async function selftest(){
-  $('stInfo').textContent='running…';
-  const r=await jpost('/api/selftest',{});
-  $('stInfo').textContent=r.passed+'/'+r.total+' passed';
-  let h='<table><tr><th>payload</th><th>expected</th><th>got</th></tr>';
-  for(const x of r.results){h+='<tr><td>'+(x.pass?'<span class="ok">✓</span> ':'<span class="bad">✗</span> ')+
-    esc(x.name)+'</td><td class="muted">'+esc(x.expected)+'</td><td>'+badge(x.got)+'</td></tr>';}
-  h+='</table>';$('stResults').innerHTML=h;}
-async function previewNotify(){
-  $('notifyInfo').textContent='firing…';
-  const r=await jpost('/api/notify-preview',{});
+  const tb=$('procTable').querySelector('tbody');
+  if(!Array.isArray(rows)){tb.innerHTML='<tr><td colspan="5" class="err">error</td></tr>';return;}
+  tb.innerHTML=rows.map(r=>'<tr><td>'+r.pid+'</td><td>'+esc(r.process_name)+'</td><td>'+
+    esc(r.image_path||'—')+'</td><td class="v '+r.verdict+'">'+esc(r.verdict)+'</td><td>'+
+    esc((r.findings||[]).join('; ')||'—')+'</td></tr>').join('')||
+    '<tr><td colspan="5" class="muted">no processes readable</td></tr>';}
+
+/* ---------- notification lab ---------- */
+async function preview(kind){
+  const r=await jpost('/api/notify-preview','kind='+kind,{'Content-Type':'application/x-www-form-urlencoded'});
   $('notifyInfo').textContent=r.ok?'card shown (hover pauses the countdown)':'failed';
-  if(r.rendered){const el=$('notifyPreview');el.textContent=r.rendered;el.style.display='block';}
-}
-async function refresh(){
-  const s=await jget('/api/status');
-  $('uptime').textContent='up '+s.uptime_secs+'s';
-  $('scans').textContent=s.scans;
-  $('vaultN').textContent=s.vault_count;
-  $('ver').textContent='v'+s.version;
-  $('wsc').textContent='Security Center: '+s.wsc;
-  $('canary').textContent=s.canary;
-  if(s.last_scan){$('last').textContent=s.last_scan.verdict+' · '+
-    (s.last_scan.cached?'cache':'live')+' · '+s.last_scan.micros+'µs';}
-  loadVault();}
-refresh();setInterval(refresh,15000);
-document.getElementById('path').addEventListener('keydown',e=>{if(e.key==='Enter')scanPath();});
+  if(r.rendered){const el=$('notifyPreview');el.textContent=r.rendered;el.style.display='block';}}
+
+/* ---------- updater & rules ---------- */
+async function loadUpdate(){
+  const c=await jget('/api/update');
+  $('uCur').textContent=c.current;
+  $('uLatest').textContent=c.latest||'—';
+  $('uAsset').textContent='asset '+(c.asset||'—')+' · repo '+c.repo;
+  $('uErr').textContent=c.error?('note: '+c.error):'';
+  $('uErr').className='sub '+(c.error?'err':'');
+  $('rInfo').textContent=c.rules_indicators+' indicator(s), '+c.rules_hashes+' hash(es) — '+c.rules_path;
+  if(!$('rules').value.trim())loadRules();}
+async function upd(action){
+  $('uMsg').textContent=action==='apply'?'downloading, SHA-256 verifying, swapping…':'checking…';
+  const r=await jpost('/api/update',{action});
+  if(action==='check'){loadUpdate();
+    $('uMsg').textContent=r.update_available?('update available: '+r.latest):
+      (r.error?('note: '+r.error):'up to date ✓');}
+  else{$('uMsg').textContent=r.ok?('\u2705 '+r.message):('failed: '+r.error);
+    if(r.ok)loadUpdate();}}
+async function loadRules(){
+  const r=await jget('/api/rules');
+  $('rules').value=r.text||'{\n  "version": 1,\n  "indicators": [],\n  "hashes": []\n}';
+  $('rMsg').textContent=r.exists?('loaded current file → '+r.path):
+    ('no file yet — template shown → '+r.path);
+  $('rMsg').className='sub muted';}
+async function saveRules(){
+  const text=$('rules').value;
+  const r=await jpost('/api/update',{action:'save-rules',rules:text});
+  $('rMsg').textContent=r.ok?('saved & hot-loaded '+r.count+' rule(s) → '+r.path):
+    ('rejected: '+r.error);
+  $('rMsg').className='sub '+(r.ok?'ok':'err');
+  if(r.ok)loadUpdate();}
+async function reloadRules(){
+  const r=await jpost('/api/update',{action:'reload-rules'});
+  $('rMsg').textContent=r.ok?('reloaded '+r.count+' rule(s)'):('failed: '+r.error);
+  $('rMsg').className='sub '+(r.ok?'ok':'err');
+  if(r.ok)loadUpdate();}
+
+/* ---------- self-test ---------- */
+async function selftest(){
+  $('stOut').textContent='running 12 in-memory payloads…';
+  const r=await jpost('/api/selftest',{});
+  $('stOut').textContent=(r.results||[]).map(x=>(x.ok?'✓':'✗')+' '+x.name+
+    (x.ok?'':('  → got '+x.actual+' want '+x.expected))).join('\n')+
+    '\n\n'+(r.summary||JSON.stringify(r));}
+
+/* ---------- deep X-Ray link (?file=) ---------- */
+(function(){
+  const f=new URLSearchParams(location.search).get('file');
+  if(f){$('path').value=f;scanPath();}
+})();
+refresh();setInterval(refresh,15000);loadVault();
 </script>
 </body>
-</html>
-"##;
+</html>"##;

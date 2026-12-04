@@ -12,6 +12,8 @@
 
 mod gui;
 mod install;
+mod scanmode;
+mod updater;
 
 use clap::{Parser, Subcommand};
 use std::sync::Arc;
@@ -42,14 +44,23 @@ struct Cli {
 enum Commands {
     /// Scan a file or directory and print a rich, color-coded explainable breakdown
     Scan {
-        /// File or directory to scan
-        path: PathBuf,
+        /// File or directory to scan (default mode); with --all it is the root
+        path: Option<PathBuf>,
         /// Emit machine-readable JSON instead of the colored report
         #[arg(long)]
         json: bool,
         /// Suppress per-file output (only print the summary)
         #[arg(long)]
         quiet: bool,
+        /// ⚡ Smart Scan: live processes → persistence → high-risk drop zones
+        #[arg(long)]
+        smart: bool,
+        /// 🌐 All Scan: full recursive sweep of [path] (default: system root)
+        #[arg(long)]
+        all: bool,
+        /// Explorer right-click mode: scan, Cyber-HUD popup, open dashboard
+        #[arg(long)]
+        context_scan: Option<PathBuf>,
     },
     /// Audit all running processes and their loaded modules for hidden threats
     ScanMemory {
@@ -95,6 +106,19 @@ enum Commands {
     Quarantine {
         #[command(subcommand)]
         action: QuarantineAction,
+    },
+    /// Dual auto-updater: GitHub release binary + custom-rules.json hot reload
+    Update {
+        /// Query the latest release and compare versions (default)
+        #[arg(long)]
+        check: bool,
+        /// Download, SHA-256 verify and atomically replace this binary
+        #[arg(long)]
+        apply: bool,
+        /// Re-read custom-rules.json into the running engine design (rules
+        /// are re-read by every fresh process anyway; this prints the result)
+        #[arg(long)]
+        reload_rules: bool,
     },
 }
 
@@ -1019,10 +1043,265 @@ fn cmd_quarantine_delete(id: &str) -> i32 {
 
 // ---------------------------------------------------------------------------
 
+fn default_all_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"C:\")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
+}
+
+fn print_outcome_summary(c: &Colors, outcome: &scanmode::ScanOutcome) {
+    println!("── {} ──", c.bold(&format!("{} scan summary", outcome.mode)));
+    println!(
+        "  {} files in {:.1}s ({:.0}/s) · cache hits {} · threats {} · notices {} · clean {}{}",
+        outcome.files_scanned,
+        outcome.elapsed_secs,
+        if outcome.elapsed_secs > 0.001 {
+            outcome.files_scanned as f64 / outcome.elapsed_secs
+        } else {
+            0.0
+        },
+        outcome.cache_hits,
+        outcome.threats_found,
+        outcome.notices_found,
+        outcome.clean_found,
+        if outcome.cancelled { " · CANCELLED" } else { "" }
+    );
+    if !outcome.findings.is_empty() {
+        println!("  {}", c.red("findings:"));
+        for f in outcome.findings.iter().take(32) {
+            println!("    • {f}");
+        }
+        if outcome.findings.len() > 32 {
+            println!("    … and {} more", outcome.findings.len() - 32);
+        }
+    }
+}
+
+fn cmd_smart(json: bool, quiet: bool) -> i32 {
+    let c = Colors::detect();
+    if !json && !quiet {
+        println!("{}", c.bold("⚡ Z-Ray Smart Scan"));
+        println!("  1/3 live process & memory sweep · 2/3 startup & persistence · 3/3 drop zones");
+    }
+    let job = match scanmode::start_smart() {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("{e}");
+            return 3;
+        }
+    };
+    let outcome = scanmode::wait_for(&job, quiet || json);
+    if json {
+        match serde_json::to_string_pretty(&outcome.json) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("json error: {e}");
+                return 3;
+            }
+        }
+    } else if !quiet {
+        print_outcome_summary(&c, &outcome);
+    }
+    outcome.exit_code
+}
+
+fn cmd_all(root: PathBuf, json: bool, quiet: bool) -> i32 {
+    let c = Colors::detect();
+    if !json && !quiet {
+        println!(
+            "{} {}",
+            c.bold("🌐 Z-Ray All Scan"),
+            root.display()
+        );
+    }
+    let job = match scanmode::start_all(root) {
+        Ok(j) => j,
+        Err(e) => {
+            eprintln!("{e}");
+            return 3;
+        }
+    };
+    let outcome = scanmode::wait_for(&job, quiet || json);
+    if json {
+        match serde_json::to_string_pretty(&outcome.json) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("json error: {e}");
+                return 3;
+            }
+        }
+    } else if !quiet {
+        print_outcome_summary(&c, &outcome);
+    }
+    outcome.exit_code
+}
+
+/// `scan --context-scan <path>` — Explorer right-click entry point:
+/// real scan → Cyber-HUD popup with action buttons → dashboard deep X-Ray.
+fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
+    let c = Colors::detect();
+    if !path.exists() {
+        eprintln!("{}: path does not exist", path.display());
+        return 3;
+    }
+
+    let mut tally = Tally::default();
+    let mut reports: Vec<ScanReport> = Vec::new();
+    let files = collect_files(path);
+    if files.is_empty() {
+        eprintln!("no files found under {}", path.display());
+        return 3;
+    }
+    for f in &files {
+        match zray_cache::scan_with_cache(f) {
+            Ok(report) => {
+                tally.count(report.verdict);
+                if !json && !quiet {
+                    print_report(&c, &report);
+                }
+                reports.push(report);
+            }
+            Err(e) => {
+                if !json {
+                    eprintln!("{} {}", c.yellow("skip:"), e);
+                }
+            }
+        }
+    }
+    if reports.is_empty() {
+        return 3;
+    }
+
+    // Worst report drives the notification card.
+    let primary = zray_engine::worst_verdict(reports.iter())
+        .and_then(|_| {
+            reports
+                .iter()
+                .max_by_key(|r| match r.verdict {
+                    ThreatVerdict::MaliciousThreat => 5,
+                    ThreatVerdict::SuspiciousPacked => 4,
+                    ThreatVerdict::NoticeUnlicensedApp
+                    | ThreatVerdict::NoticeSystemOptimizer => 3,
+                    ThreatVerdict::CleanOpenSource => 2,
+                    ThreatVerdict::Clean => 1,
+                })
+                .cloned()
+        })
+        .unwrap_or_else(|| reports[0].clone());
+
+    // Cyber-HUD notification with [buttons] (real Win32 popup on Windows).
+    let actions = scanmode::notify_and_wait(&primary, path, 15_000);
+    scanmode::apply_actions(&actions, &primary, path);
+
+    // Open / focus the dashboard deep X-Ray view for this target.
+    scanmode::open_deep_view(path, 7878);
+
+    if json {
+        match serde_json::to_string_pretty(&reports) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("json error: {e}");
+                return 3;
+            }
+        }
+    } else if !quiet {
+        println!("── {} ──", c.bold("context X-Ray"));
+        println!("  {}", tally.summary(&c));
+        println!("  dashboard: deep view opened for {}", path.display());
+    }
+    tally.exit_code()
+}
+
+fn cmd_update(check_flag: bool, apply_flag: bool, reload_rules_flag: bool) -> i32 {
+    if reload_rules_flag {
+        match updater::reload_rules() {
+            Ok(n) => {
+                println!("reloaded {n} custom rule(s) from custom-rules.json");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("reload failed: {e}");
+                return 3;
+            }
+        }
+    }
+    if apply_flag {
+        match updater::apply() {
+            Ok(msg) => {
+                println!("{msg}");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("update failed: {e}");
+                return 3;
+            }
+        }
+    }
+    let _ = check_flag; // --check is the default action
+    let c = updater::check();
+    println!(
+        "current {} · latest {} · asset {}",
+        c.current,
+        c.latest.as_deref().unwrap_or("—"),
+        c.asset.as_deref().unwrap_or("—")
+    );
+    println!(
+        "custom rules: {} indicator(s), {} hash(es) — {}",
+        c.rules_indicators, c.rules_hashes, c.rules_path
+    );
+    if let Some(err) = &c.error {
+        if c.latest.is_none() {
+            if err.contains("no releases") {
+                println!("no releases published yet — nothing to check");
+                return 0;
+            }
+            eprintln!("release query: {err}");
+            return 3;
+        }
+        eprintln!("note: {err}");
+    }
+    if c.update_available {
+        println!("update available → run `zray update --apply`");
+    } else if c.latest.is_some() {
+        println!("up to date ✓");
+    }
+    0
+}
+
 fn main() {
+    updater::bootstrap_rules();
     let cli = Cli::parse();
     let code = match cli.command {
-        Commands::Scan { path, json, quiet } => cmd_scan(&path, json, quiet),
+        Commands::Scan {
+            path,
+            json,
+            quiet,
+            smart,
+            all,
+            context_scan,
+        } => {
+            if let Some(target) = context_scan {
+                cmd_context_scan(&target, json, quiet)
+            } else if smart {
+                cmd_smart(json, quiet)
+            } else if all {
+                let root = path.unwrap_or_else(default_all_root);
+                cmd_all(root, json, quiet)
+            } else {
+                match path {
+                    Some(p) => cmd_scan(&p, json, quiet),
+                    None => {
+                        eprintln!("usage: zray scan <path> | --smart | --all [root] | --context-scan <path>");
+                        2
+                    }
+                }
+            }
+        }
         Commands::ScanMemory { json } => cmd_scan_memory(json),
         Commands::Shield {
             paths,
@@ -1039,6 +1318,11 @@ fn main() {
             }
         },
         Commands::Tray { paths } => cmd_tray(paths),
+        Commands::Update {
+            check,
+            apply,
+            reload_rules,
+        } => cmd_update(check, apply, reload_rules),
         Commands::Install => match install::install() {
             Ok(()) => 0,
             Err(e) => {
