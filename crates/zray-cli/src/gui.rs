@@ -571,13 +571,24 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
         return Ok(());
     }
 
-    // ---- Brand assets: animated logo + favicon ---------------------------
+    // ---- Brand assets: 512 PNG master / real ICO / vector logo ----------
     let route = req.path.split('?').next().unwrap_or(&req.path).to_string();
-    if req.method == "GET"
-        && matches!(route.as_str(), "/favicon.svg" | "/favicon.ico" | "/logo.svg")
-    {
-        respond(&mut stream, "200 OK", "image/svg+xml", FAVICON_SVG.as_bytes());
-        return Ok(());
+    if req.method == "GET" {
+        match route.as_str() {
+            "/icon.png" => {
+                respond(&mut stream, "200 OK", "image/png", ICON_PNG);
+                return Ok(());
+            }
+            "/favicon.ico" => {
+                respond(&mut stream, "200 OK", "image/x-icon", ICON_ICO);
+                return Ok(());
+            }
+            "/logo.svg" | "/favicon.svg" => {
+                respond(&mut stream, "200 OK", "image/svg+xml", ICON_SVG);
+                return Ok(());
+            }
+            _ => {}
+        }
     }
 
     // ---- Dashboard page --------------------------------------------------
@@ -611,33 +622,9 @@ fn percent_decode(s: &str) -> String {
 // The dashboard (single embedded page)
 // ---------------------------------------------------------------------------
 
-static FAVICON_SVG: &str = r##"<!DOCTYPE svg SYSTEM "about:legacy-compat">
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="neon" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/>
-    </linearGradient>
-    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#00BBF9" stop-opacity="0"/>
-      <stop offset="0.5" stop-color="#9FF7FF" stop-opacity="1"/>
-      <stop offset="1" stop-color="#00F5D4" stop-opacity="0"/>
-    </linearGradient>
-    <clipPath id="hexclip"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath>
-  </defs>
-  <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
-  <g clip-path="url(#hexclip)">
-    <circle cx="32" cy="32" r="8" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.35"/>
-    <circle cx="32" cy="32" r="14" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.22"/>
-    <circle cx="32" cy="32" r="20" fill="none" stroke="#00BBF9" stroke-width="1" opacity="0.12"/>
-    <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#neon)" stroke-width="5"
-          stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="-64" y="30.2" width="64" height="3.2" fill="url(#beam)">
-      <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/>
-    </rect>
-  </g>
-  <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none"
-        stroke="url(#neon)" stroke-width="3" stroke-linejoin="round"/>
-</svg>"##;
+static ICON_PNG: &[u8] = include_bytes!("../../../assets/zray.png");
+static ICON_ICO: &[u8] = include_bytes!("../../../assets/zray.ico");
+static ICON_SVG: &[u8] = include_bytes!("../../../assets/zray.svg");
 
 static PAGE: &str = r##"<!DOCTYPE html>
 <html lang="en">
@@ -645,7 +632,9 @@ static PAGE: &str = r##"<!DOCTYPE html>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Z-Ray — Z-Pulse Command Center</title>
-<link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+<link rel="icon" type="image/png" sizes="512x512" href="/icon.png"/>
+<link rel="icon" type="image/x-icon" sizes="any" href="/favicon.ico"/>
+<link rel="icon" type="image/svg+xml" href="/logo.svg"/>
 <style>
 :root{--bg:#070A12;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
 --accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981}
@@ -686,6 +675,17 @@ padding:5px 11px;border-radius:99px;font-size:12px;color:var(--accent)}
 @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1}}
 h2{font-size:15px;margin-bottom:4px}
 .sub{color:var(--dim);font-size:12.5px;margin-bottom:14px}
+.iconsHero{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap}
+.iconsHero .master{background:radial-gradient(130% 130% at 30% 15%,#0B1322,#04060C);
+  border:1px solid var(--line);border-radius:18px;padding:18px;text-align:center}
+.iconsHero .master img{width:320px;height:320px;display:block;border-radius:14px}
+.iconsHero .cap{margin-top:10px;font-size:11.5px;color:var(--dim)}
+.iconRow{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.iconRow figure{margin:0;text-align:center;background:#04060C;
+  border:1px solid var(--line);border-radius:12px;padding:10px}
+.iconRow figcaption{margin-top:8px;font-size:11px;color:var(--dim)}
+.iconLinks a{color:var(--accent);margin-right:16px;font-size:13px}
+.iconLinks code{color:var(--txt)}
 .grid{display:grid;gap:14px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
 .drop{border:2px dashed #2C3856;border-radius:14px;padding:26px;text-align:center;color:var(--dim);
@@ -729,21 +729,7 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
 <body>
 <aside>
   <div class="brand">
-    <svg viewBox="0 0 64 64" aria-hidden="true">
-      <defs><linearGradient id="n" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/></linearGradient>
-        <clipPath id="c"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath></defs>
-      <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
-      <g clip-path="url(#c)">
-        <circle cx="32" cy="32" r="9" fill="none" stroke="#00BBF9" opacity=".3"/>
-        <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#n)" stroke-width="5"
-              stroke-linecap="round" stroke-linejoin="round"/>
-        <rect x="-64" y="30.2" width="64" height="3.2" fill="#9FF7FF" opacity=".85">
-          <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/></rect>
-      </g>
-      <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none" stroke="url(#n)"
-            stroke-width="3" stroke-linejoin="round"/>
-    </svg>
+    <img src="/icon.png" alt="" width="38" height="38"/>
     <div><b>Z-Ray</b><span>Z-Pulse Shield</span></div>
   </div>
   <nav id="nav">
@@ -755,32 +741,13 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <button data-p="alerts">🔔 Notification Lab</button>
     <button data-p="update">⬆ Updater &amp; Rules</button>
     <button data-p="selftest">🧪 X-Ray Self-Test</button>
+    <button data-p="icon">🎨 Icon Showcase</button>
   </nav>
   <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
 </aside>
 <main>
 <header>
-  <svg class="logo" viewBox="0 0 64 64" aria-label="Z-Ray logo">
-    <defs><linearGradient id="hn" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#00F5D4"/><stop offset="1" stop-color="#00BBF9"/></linearGradient>
-      <linearGradient id="hb" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0" stop-color="#00BBF9" stop-opacity="0"/>
-        <stop offset=".5" stop-color="#9FF7FF" stop-opacity="1"/>
-        <stop offset="1" stop-color="#00F5D4" stop-opacity="0"/></linearGradient>
-      <clipPath id="hc"><path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z"/></clipPath></defs>
-    <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="#070A12"/>
-    <g clip-path="url(#hc)">
-      <circle cx="32" cy="32" r="8" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".35"/>
-      <circle cx="32" cy="32" r="14" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".22"/>
-      <circle cx="32" cy="32" r="20" fill="none" stroke="#00BBF9" stroke-width="1" opacity=".12"/>
-      <path d="M22 20 H43 L24 44 H45" fill="none" stroke="url(#hn)" stroke-width="5"
-            stroke-linecap="round" stroke-linejoin="round"/>
-      <rect x="-64" y="30.2" width="64" height="3.2" fill="url(#hb)">
-        <animate attributeName="x" values="-64;64" dur="2.6s" repeatCount="indefinite"/></rect>
-    </g>
-    <path d="M32 3 57 17.5 57 46.5 32 61 7 46.5 7 17.5Z" fill="none" stroke="url(#hn)"
-          stroke-width="3" stroke-linejoin="round"/>
-  </svg>
+  <img class="logo" src="/icon.png" alt="Z-Ray" width="44" height="44"/>
   <h1>Z-Ray <span>· Cyber Command Center</span></h1>
   <div class="pulse" id="pulse"><i></i><span id="pulseTxt">Z-Pulse: idle</span></div>
   <div class="chips">
@@ -791,6 +758,41 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <span class="chip" id="ver">v—</span>
   </div>
 </header>
+
+<!-- ======================= ICON SHOWCASE ======================= -->
+<section class="panel" id="p-icon">
+  <h2>Icon Showcase — the 512×512 SDF master</h2>
+  <div class="sub">Rendered by a dependency-free 4×4-supersampled (16× AA) signed-distance-field
+    shader: curved gothic shield, <code>exp(-d·0.08)</code> neon glow
+    <code>#00F5D4 → #00BBF9</code> with metallic bevel, obsidian armor gradient
+    <code>#141E33 → #060913</code> with Z-Pulse radar rings, chrome Z monogram with
+    drop-shadow + outer glow, and the piercing Z-Ray laser with radial lens flare.
+    The 512 master is box-downsampled into every smaller frame of
+    <code>assets/zray.ico</code> (PNG-compressed 256 + AA BMP 64/48/32/16).</div>
+  <div class="card iconsHero">
+    <div class="master">
+      <img src="/icon.png" alt="Z-Ray icon — 512×512 master render"/>
+      <div class="cap">/icon.png · assets/zray.png · 512×512 RGBA (48–205 KB)</div>
+    </div>
+    <div>
+      <div class="iconRow">
+        <figure><img src="/icon.png" width="64" height="64" alt="64 px frame"/><figcaption>64 px</figcaption></figure>
+        <figure><img src="/icon.png" width="48" height="48" alt="48 px frame"/><figcaption>48 px</figcaption></figure>
+        <figure><img src="/icon.png" width="32" height="32" alt="32 px frame"/><figcaption>32 px</figcaption></figure>
+        <figure><img src="/icon.png" width="16" height="16" alt="16 px frame"/><figcaption>16 px</figcaption></figure>
+      </div>
+      <p class="sub" style="margin-top:16px">Above, the browser box-downsamples the 512 master for
+        the small frames — the same filter that baked the dedicated frames inside
+        <code>zray.ico</code>. The vector twin <code>/logo.svg</code> keeps the identical
+        geometry at any DPI.</p>
+      <p class="iconLinks">
+        <a href="/icon.png" download="zray-512.png">⬇ zray.png · 512</a>
+        <a href="/favicon.ico" download="zray.ico">⬇ zray.ico</a>
+        <a href="/logo.svg" download="zray.svg">⬇ zray.svg</a>
+      </p>
+    </div>
+  </div>
+</section>
 
 <!-- ======================= OVERVIEW ======================= -->
 <section class="panel on" id="p-overview">

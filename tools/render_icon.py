@@ -1,0 +1,366 @@
+"""Z-Ray icon renderer - 4x4 supersampled SDF shader (16x AA).
+
+Produces assets/zray.png (512 master), assets/zray.ico (256 PNG frame +
+AA BMP 64/48/32/16 frames) and crates/zray-cli/assets/zray-256.png via box
+downsampling. Dev-only tool: needs numpy; the shipped binary never runs it.
+Usage:  python3 tools/render_icon.py
+"""
+#!/usr/bin/env python3
+"""Z-Ray official icon — SDF + smoothstep anti-aliased shader renderer.
+
+Renders a curved gothic shield (quadratic-bezier outline SDF), neon
+cyan→azure rim with exp() falloff glow, metallic bevel, obsidian vertical
+gradient with Z-Pulse radar rings, razor-sharp chrome→cyan "Z" monogram
+with drop-shadow + outer glow, and the piercing horizontal Z-Ray laser
+with radial lens flare — at 16x (4x4) supersampling for every frame.
+
+Outputs:
+  assets/zray.png                     512x512 RGBA (master)
+  assets/zray.ico                     16/32/48/64 BMP + PNG-compressed 256
+  crates/zray-cli/assets/zray-256.png 256x256 (Linux desktop, box-filtered)
+"""
+import struct, zlib, os, time
+import numpy as np
+from pathlib import Path
+
+# Repo root whether invoked as tools/render_icon.py or from a copy.
+ROOT = Path(__file__).resolve().parent.parent
+
+SS = 4  # 4x4 supersampling => 16x samples per output pixel
+
+# Palette
+# Palettes are NORMALIZED 0..1 (screen()/blend math assumes unit colors).
+NEON_A = np.array([0, 245, 212], np.float32) / 255.0   # #00F5D4
+NEON_B = np.array([0, 191, 249], np.float32) / 255.0   # #00BBF9
+OBS_TOP = np.array([20, 30, 51], np.float32) / 255.0   # #141E33
+OBS_BOT = np.array([6, 9, 19], np.float32) / 255.0     # #060913
+Z_WHITE = np.array([255, 255, 255], np.float32) / 255.0
+Z_MID = np.array([100, 255, 218], np.float32) / 255.0  # #64FFDA
+Z_LOW = np.array([0, 191, 249], np.float32) / 255.0    # #00BBF9
+BEAM_CYAN = np.array([159, 247, 255], np.float32) / 255.0
+BEAM_CRIMSON = np.array([255, 59, 92], np.float32) / 255.0
+# Reference render size — all px constants below are tuned at 512 and
+# rescaled by S = n/512 so every frame looks identical at any size.
+REF = 512.0
+
+# Curved gothic shield outline — quadratic beziers in 0..1 (y down),
+# traversed clockwise from the top-left corner (closed loop).
+OUTLINE = [
+    ((0.170, 0.120), (0.500, 0.050), (0.830, 0.120)),  # crowned top
+    ((0.830, 0.120), (0.930, 0.265), (0.880, 0.445)),  # right shoulder
+    ((0.880, 0.445), (0.845, 0.665), (0.660, 0.820)),  # right sweep
+    ((0.660, 0.820), (0.575, 0.930), (0.500, 0.965)),  # right bottom arc → tip
+    ((0.500, 0.965), (0.425, 0.930), (0.340, 0.820)),  # left bottom arc
+    ((0.340, 0.820), (0.155, 0.665), (0.120, 0.445)),  # left sweep
+    ((0.120, 0.445), (0.070, 0.265), (0.170, 0.120)),  # left shoulder
+]
+
+# Stylized "Z" monogram: three segments (round caps/joins).
+Z_SEGS = [
+    ((0.300, 0.305), (0.700, 0.305)),  # top bar
+    ((0.700, 0.305), (0.335, 0.665)),  # diagonal
+    ((0.335, 0.665), (0.720, 0.665)),  # bottom bar
+]
+Z_HW = 0.0305  # half stroke width (unit space)
+
+
+def bezier_pts(A, C, B, k=72):
+    t = np.linspace(0.0, 1.0, k + 1, dtype=np.float32)
+    mt = 1.0 - t
+    x = mt * mt * A[0] + 2 * mt * t * C[0] + t * t * B[0]
+    y = mt * mt * A[1] + 2 * mt * t * C[1] + t * t * B[1]
+    return np.stack([x, y], axis=1)
+
+
+def outline_polygon():
+    polys = [bezier_pts(*e) for e in OUTLINE]
+    poly = np.concatenate(polys, axis=0)
+    # drop duplicate joints
+    keep = np.ones(len(poly), bool)
+    keep[1:] = np.any(np.abs(np.diff(poly, axis=0)) > 1e-6, axis=1)
+    return poly[keep]
+
+
+def seg_distance(X, Y, a, b):
+    """Unsigned distance from every grid point to segment a-b (unit space)."""
+    abx, aby = b[0] - a[0], b[1] - a[1]
+    apx, apy = X - a[0], Y - a[1]
+    L2 = abx * abx + aby * aby
+    t = np.clip((apx * abx + apy * aby) / (L2 + 1e-12), 0.0, 1.0)
+    dx = apx - t * abx
+    dy = apy - t * aby
+    return np.sqrt(dx * dx + dy * dy)
+
+
+def poly_unsigned(X, Y, poly):
+    d = None
+    n = len(poly)
+    for i in range(n):
+        di = seg_distance(X, Y, poly[i], poly[(i + 1) % n])
+        d = di if d is None else np.minimum(d, di)
+    return d
+
+
+def poly_inside(X, Y, poly):
+    """Even-odd point-in-polygon (vectorized per edge, y-down coords)."""
+    inside = np.zeros(X.shape, bool)
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        yi, yj = poly[i, 1], poly[j, 1]
+        xi, xj = poly[i, 0], poly[j, 0]
+        cond = (yi > Y) != (yj > Y)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            xint = (xj - xi) * (Y - yi) / (yj - yi + 1e-12) + xi
+        inside ^= cond & (X < xint)
+        j = i
+    return inside
+
+
+def z_distance(X, Y, n):
+    """Distance to the Z monogram stroke in output pixels."""
+    d = None
+    for a, b in Z_SEGS:
+        di = seg_distance(X, Y, a, b) * n
+        d = di if d is None else np.minimum(d, di)
+    return d
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t[..., None] if t.ndim == 2 else a + (b - a) * t
+
+
+def smoothstep(e0, e1, x):
+    t = np.clip((x - e0) / (e1 - e0 + 1e-12), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def over(dst_rgb, dst_a, src_rgb, src_a):
+    """Porter-Duff 'over' with straight-alpha float arrays."""
+    out_a = src_a + dst_a * (1.0 - src_a)
+    safe = np.maximum(out_a, 1e-6)
+    out_rgb = (src_rgb * src_a[..., None] + dst_rgb * dst_a[..., None] *
+               (1.0 - src_a[..., None])) / safe[..., None]
+    return out_rgb, out_a
+
+
+def screen(dst_rgb, src_rgb, amt):
+    """Screen blend for emissive layers (laser, glow)."""
+    s = np.clip(src_rgb * amt[..., None], 0.0, 1.0)
+    return 1.0 - (1.0 - dst_rgb) * (1.0 - s)
+
+
+def render(n):
+    """Render the full mark at resolution n with 16x supersampling."""
+    m = n * SS
+    S = n / REF  # px-at-512 → px-at-n scale
+    R = 1.0 / S  # rate-per-px scale (falloffs widen proportionally)
+    ax = (np.arange(m, dtype=np.float32) + 0.5) / m
+    X, Y = np.meshgrid(ax, ax)  # row 0 = top (y down)
+    poly = OUTLINE_POLY
+
+    # ---- signed shield SDF (negative inside), in output pixels ----------
+    du = poly_unsigned(X, Y, poly)
+    inside = poly_inside(X, Y, poly)
+    d = np.where(inside, -du, du) * n
+
+    # surface gradient (per output pixel) for bevel lighting
+    gy, gx = np.gradient(d)
+    gx = gx * SS
+    gy = gy * SS
+    gnorm = np.sqrt(gx * gx + gy * gy) + 1e-6
+    ngx, ngy = gx / gnorm, gy / gnorm
+
+    rgb = np.zeros((m, m, 3), np.float32)
+    alpha = np.zeros((m, m), np.float32)
+
+    # ---- outer neon glow (exp falloff in unit space, cyan→azure) --------
+    t_neon = np.clip((X + Y) * 0.5, 0.0, 1.0)
+    neon = lerp(NEON_A, NEON_B, t_neon)
+    # 0.055/px @512 → 28.2 per unit: glow width scales with the icon.
+    glow = (0.55 * np.exp(-du * 90.0) + 0.55 * np.exp(-du * 28.2)) * (~inside)
+    rgb, alpha = over(rgb, alpha, neon, glow.astype(np.float32))
+
+    # ---- obsidian core armor (vertical gradient) ------------------------
+    t_v = np.clip(Y, 0.0, 1.0)
+    core = lerp(OBS_TOP, OBS_BOT, t_v)
+
+    # Z-Pulse radar rings: sin(r) bands, low alpha, radial falloff
+    rc = np.sqrt((X - 0.5) ** 2 + (Y - 0.47) ** 2)  # unit radius
+    rings = (smoothstep(0.55, 0.97, np.sin(rc * 79.4)) *
+             np.exp(-rc * 3.84) * 0.11)
+    core = core + NEON_B * rings[..., None]
+
+    # metallic bevel: inner specular line + top-left rim highlight
+    spec = np.exp(-((d + 5.0 * S) / (4.2 * S)) ** 2) * (d < 0)
+    top_left = np.clip(-(ngx * 0.60 + ngy * 0.80), 0.0, 1.0)
+    bevel = np.exp(-((d + 7.0 * S) / (7.0 * S)) ** 2) * top_left * (d < 0)
+    inner_border = np.exp(-((d + 3.4 * S) / (2.1 * S)) ** 2) * (d < 0)
+    core = core + BEAM_CYAN * (spec * 0.16 + bevel * 0.38 +
+                               inner_border * 0.55)[..., None]
+
+    rgb, alpha = over(rgb, alpha, core, inside.astype(np.float32))
+
+    # ---- razor neon rim on the boundary --------------------------------
+    rim = np.exp(-(d / (6.0 * S)) ** 2)
+    rgb, alpha = over(rgb, alpha, neon, np.clip(rim * 1.15, 0.0, 1.0))
+
+    # ---- Z drop-shadow (offset probe, bottom-right) ---------------------
+    dzs = z_distance(X - 5.0 / n, Y + 6.0 / n, n)
+    dz = z_distance(X, Y, n)
+    hw = max(Z_HW, 0.9 / n) * n  # keep small frames' stroke ≥ ~1.8px
+    outside_z = smoothstep(hw - 1.0 * max(S, 0.25), hw + 1.0 * max(S, 0.25), dz)
+    sh = np.exp(-np.clip(dzs - hw, 0.0, None) * 0.11 * R) * outside_z * 0.62
+    rgb = rgb * (1.0 - sh[..., None] * 0.75)
+
+    # ---- Z outer glow ---------------------------------------------------
+    zg = np.exp(-np.clip(dz - hw, 0.0, None) * 0.070 * R) * 0.50 * outside_z
+    rgb = screen(rgb, NEON_B, zg)
+
+    # ---- Z body: chrome-white → mint → azure gradient -------------------
+    tz = np.clip((X + Y) * 0.5, 0.0, 1.0)
+    zc = np.where(tz[..., None] < 0.5,
+                  lerp(Z_WHITE, Z_MID, tz * 2.0),
+                  lerp(Z_MID, Z_LOW, (tz - 0.5) * 2.0)).astype(np.float32)
+    aaw = max(1.2 * S, 0.55)  # AA transition width in px
+    z_mask = smoothstep(hw + aaw, hw - aaw, dz)
+    rgb, alpha = over(rgb, alpha, zc, z_mask)
+
+    # ---- piercing horizontal Z-Ray laser at y = 0.5 ---------------------
+    dy = (Y - 0.50) * n
+    corebeam = np.exp(-(dy / (2.0 * S)) ** 2)
+    halo = np.exp(-(dy / (9.0 * S)) ** 2) * 0.30
+    tx = np.abs(X - 0.5) * 2.0
+    # power-4 envelope: intense through the shield, zero in the background
+    env = np.exp(-((X - 0.5) / 0.30) ** 4)
+    bcol = lerp(BEAM_CYAN, BEAM_CRIMSON, np.clip((tx - 0.30) / 0.45, 0.0, 1.0))
+    bamt = np.clip((corebeam + halo) * env * 0.95, 0.0, 1.0)
+    rgb = screen(rgb, bcol, bamt)
+    alpha = np.maximum(alpha, np.clip(bamt * 1.2, 0.0, 1.0))
+
+    # radial center lens flare
+    rcx = np.sqrt((X - 0.50) ** 2 + (Y - 0.50) ** 2)  # unit
+    flare = (np.exp(-rcx * 25.6) * 0.75 +          # wide warm halo
+             np.exp(-(rcx * n / (7.0 * S)) ** 2))   # hot core (7px @512)
+    flare = np.clip(flare, 0.0, 1.0)
+    rgb = screen(rgb, np.array([1.0, 1.0, 1.0], np.float32), flare)
+    alpha = np.maximum(alpha, flare)
+
+    # ---- 16x box downsample to the output resolution --------------------
+    rgb = rgb.reshape(n, SS, n, SS, 3).mean(axis=(1, 3))
+    alpha = alpha.reshape(n, SS, n, SS).mean(axis=(1, 3))
+    out = np.zeros((n, n, 4), np.uint8)
+    out[..., :3] = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    out[..., 3] = np.clip(alpha * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Dependency-free PNG + ICO encoders
+# ---------------------------------------------------------------------------
+
+def png_bytes(rgba):
+    h, w = rgba.shape[:2]
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        raw += rgba[y].tobytes()
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload +
+                struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+def downsample_box(img, factor):
+    n = img.shape[0] // factor
+    return img.reshape(n, factor, n, factor, 4).mean(axis=(1, 3)).astype(np.uint8)
+
+
+def ico_bmp_frame(rgba):
+    h, w = rgba.shape[:2]
+    rows = []
+    for y in range(h - 1, -1, -1):  # bottom-up BGRA (uint8, 4 bytes/px)
+        rows.append(rgba[y][:, [2, 1, 0, 3]].tobytes())
+    xor = b"".join(rows)
+    stride = ((w + 31) // 32) * 4
+    mask = b"\x00" * (stride * h)
+    hdr = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0,
+                      len(xor) + len(mask), 0, 0, 0, 0)
+    return hdr + xor + mask
+
+
+def write_ico(path, bmp_frames, png_256):
+    """bmp_frames: [(size, bytes)] ascending; png_256: PNG bytes for 256."""
+    entries = []  # (w, h, blob)
+    for size, blob in bmp_frames:
+        entries.append((size, size, blob))
+    entries.append((0, 0, png_256))  # 256x256 stored as PNG (Vista+)
+    offset = 6 + 16 * len(entries)
+    out = struct.pack("<HHH", 0, 1, len(entries))
+    data = b""
+    for w, h, blob in entries:
+        out += struct.pack("<BBBBHHII", w, h, 0, 0, 1, 32, len(blob), offset)
+        offset += len(blob)
+        data += blob
+    with open(path, "wb") as f:
+        f.write(out + data)
+    return len(out + data)
+
+
+def validate_ico(path, expect_sizes=(16, 32, 48, 64, 256)):
+    b = open(path, "rb").read()
+    res, typ, cnt = struct.unpack("<HHH", b[:6])
+    assert (res, typ, cnt) == (0, 1, len(expect_sizes)), (res, typ, cnt)
+    got = []
+    for i in range(cnt):
+        w, h, _, _, _, bpp, sz, off = struct.unpack("<BBBBHHII", b[6 + i * 16:22 + i * 16])
+        assert off + sz <= len(b) and bpp == 32
+        size = (h or 256) if w == 0 else w
+        if b[off:off + 8] == b"\x89PNG\r\n\x1a\n":
+            assert size == 256, "only 256 may be PNG-compressed"
+        else:
+            bih = struct.unpack("<IiiHHIIiiII", b[off:off + 40])
+            assert bih[0] == 40 and bih[2] == size * 2 and bih[4] == 32
+        got.append(size)
+    assert sorted(got) == list(expect_sizes), got
+    return len(b)
+
+
+# ---------------------------------------------------------------------------
+
+OUTLINE_POLY = outline_polygon()
+
+def main():
+    t0 = time.time()
+    os.makedirs(ROOT / "assets", exist_ok=True)
+    os.makedirs(ROOT / "crates/zray-cli/assets", exist_ok=True)
+
+    master = render(512)
+    print(f"512 master rendered in {time.time() - t0:.1f}s")
+
+    png512 = png_bytes(master)
+    with open(ROOT / "assets/zray.png", "wb") as f:
+        f.write(png512)
+    print(f"wrote assets/zray.png ({len(png512)} B)")
+
+    frame256 = downsample_box(master, 2)
+    png256 = png_bytes(frame256)
+    with open(ROOT / "crates/zray-cli/assets/zray-256.png", "wb") as f:
+        f.write(png256)
+    print(f"wrote crates/zray-cli/assets/zray-256.png ({len(png256)} B)")
+
+    frames = []
+    for size in (16, 32, 48, 64):
+        frames.append((size, ico_bmp_frame(render(size)))
+        )
+    ico_size = write_ico(ROOT / "assets/zray.ico", frames, png256)
+    print(f"wrote assets/zray.ico ({ico_size} B)")
+
+    ok = validate_ico(ROOT / "assets/zray.ico")
+    print(f"ICO validated: 16/32/48/64 BMP + 256 PNG, {ok} B total")
+    print(f"done in {time.time() - t0:.1f}s")
+
+if __name__ == "__main__":
+    main()
