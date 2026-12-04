@@ -1,8 +1,12 @@
-# ZLAG Shield
+# Z-Ray — Antivirus & X-Ray Security
+
+> **Zero Lag. Zero False Positives. 100% Explainable X-Ray Security — by Team Z-Lag**
+
+Real-time shield: **Z-Pulse Shield** (animated system tray + Cyber-HUD notifications).
 
 **Open-source, ultra-optimized, featherweight antivirus written in pure Rust — with zero false positives and 100% explainable detections.**
 
-ZLAG Shield separates **Intent from Capabilities**: unsigned open-source apps, unlicensed
+Z-Ray separates **Intent from Capabilities**: unsigned open-source apps, unlicensed
 patchers/cracks and legitimate registry optimizers are *explained precisely* instead of
 falsely flagged, while trojanized cracks, credential stealers, ransomware, RATs, loaders
 and cryptominers are caught as `MaliciousThreat` with a plain-English **exact cause**.
@@ -20,26 +24,26 @@ and cryptominers are caught as `MaliciousThreat` with a plain-English **exact ca
 
 ```bash
 cargo build --release
-./target/release/zlag test-verdicts     # prove the verdict matrix in-memory (12 cases)
-./target/release/zlag scan ./some/dir   # rich color-coded explainable report
-./target/release/zlag gui               # dark-mode WebUI dashboard (127.0.0.1:7878)
-./target/release/zlag shield .          # real-time protection (Ctrl+C to stop)
-./target/release/zlag install           # PATH + context menu + Start Menu + uninstall entry
+./target/release/zray test-verdicts     # prove the verdict matrix in-memory (12 cases)
+./target/release/zray scan ./some/dir   # rich color-coded explainable report
+./target/release/zray gui               # dark-mode WebUI dashboard (127.0.0.1:7878)
+./target/release/zray shield .          # real-time protection (Ctrl+C to stop)
+./target/release/zray install           # PATH + context menu + Start Menu + uninstall entry
 ```
 
 ### Commands
 
 | Command | What it does |
 | --- | --- |
-| `zlag scan <path> [--json] [--quiet]` | Walks files (skips `.git`, `target`, `node_modules`), scans each with the engine + cache, prints verdict, exact cause, behaviors, PE/script/**archive** metadata and timing. Exit `1` if threats found. |
-| `zlag scan-memory [--json]` | Sweeps `/proc` (or ToolHelp on Windows): every process image + up to 16 loaded modules, plus unbacked executable-memory detection for injection/hollowing. |
-| `zlag shield [paths...] [--report-only]` | `notify`-based filesystem shield: coalesces events (debounce), throttles scan batches, **deploys anti-ransomware canary decoys**, auto-quarantines threats, raises actionable toasts (**View Reason / Quarantine / Allow**), prints WMI `AntiVirusProduct` coexistence status at startup. |
-| `zlag gui [--port 7878] [--no-open]` | Zero-dependency dark-mode WebUI: drag & drop / path scanner with explainable True-Cause cards, one-click vault restore & shred, live process inspector, shield/WSC status, one-click 12-case self-test. |
-| `zlag test-verdicts` | Generates 12 simulated payloads **in memory** (no fixtures on disk) and proves the 4-profile matrix — including a mixed ZIP, a zip bomb, an RLO/`.LNK` bomb and a Discord-webhook stealer. |
-| `zlag quarantine list [--json]` | Lists vault items (UUID, original path, ISO-8601 time, verdict, reason, blake3). |
-| `zlag quarantine restore <ID>` | Reverses XOR neutralization, verifies blake3 integrity, restores to the original path (recreating parents), **whitelists the hash** so the shield never re-scans it. |
-| `zlag quarantine delete <ID>` | Zero-fills (shreds) the neutralized bytes, then deletes. |
-| `zlag install` / `zlag uninstall` | Native installer logic inside the binary (see below); wrapped by the NSIS script in `installer/`. |
+| `zray scan <path> [--json] [--quiet]` | Walks files (skips `.git`, `target`, `node_modules`), scans each with the engine + cache, prints verdict, exact cause, behaviors, PE/script/**archive** metadata and timing. Exit `1` if threats found. |
+| `zray scan-memory [--json]` | Sweeps `/proc` (or ToolHelp on Windows): every process image + up to 16 loaded modules, plus unbacked executable-memory detection for injection/hollowing. |
+| `zray shield [paths...] [--report-only]` | `notify`-based filesystem shield: coalesces events (debounce), throttles scan batches, **deploys anti-ransomware canary decoys**, auto-quarantines threats, raises actionable toasts (**View Reason / Quarantine / Allow**), prints WMI `AntiVirusProduct` coexistence status at startup. |
+| `zray gui [--port 7878] [--no-open]` | Zero-dependency dark-mode WebUI: drag & drop / path scanner with explainable True-Cause cards, one-click vault restore & shred, live process inspector, shield/WSC status, one-click 12-case self-test. |
+| `zray test-verdicts` | Generates 12 simulated payloads **in memory** (no fixtures on disk) and proves the 4-profile matrix — including a mixed ZIP, a zip bomb, an RLO/`.LNK` bomb and a Discord-webhook stealer. |
+| `zray quarantine list [--json]` | Lists vault items (UUID, original path, ISO-8601 time, verdict, reason, blake3). |
+| `zray quarantine restore <ID>` | Reverses XOR neutralization, verifies blake3 integrity, restores to the original path (recreating parents), **whitelists the hash** so the shield never re-scans it. |
+| `zray quarantine delete <ID>` | Zero-fills (shreds) the neutralized bytes, then deletes. |
+| `zray install` / `zray uninstall` | Native installer logic inside the binary (see below); wrapped by the NSIS script in `installer/`. |
 
 Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) · `3` runtime error.
 
@@ -73,7 +77,7 @@ Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) 
 * **`.lnk` shortcut bomb parser** — full ShellLink header/StringData parsing;
   hidden `powershell` / `cmd` / `mshta` / `curl` downloaders (hidden window,
   `-enc`, `DownloadString`, URLs…) → `MaliciousThreat`.
-* **Zero-CPU anti-ransomware canaries** — `!000_ZLAG_Canary.docx` (a real tiny
+* **Zero-CPU anti-ransomware canaries** — `!000_ZRAY_Canary.docx` (a real tiny
   zip) is deployed into every watched directory at shield start. Any touch
   raises a high-priority ransomware alert, isolates the tampered canary as
   evidence, and instantly re-arms a fresh decoy. Event-driven — no polling.
@@ -88,7 +92,7 @@ Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) 
 | 4 — True malicious threats | `MaliciousThreat` | Info-stealer, ransomware, RAT/loader, cryptominer, **trojanized cracks** (Profile 2/3 surface + Profile 4 payload), zip bombs, LNK bombs, webhook stealers, EICAR. |
 
 `SuspiciousPacked` covers opaque/packed/deceptively-named files as a distinct
-non-malicious category. Every rule lives in `crates/zlag-engine/src/matrix.rs`
+non-malicious category. Every rule lives in `crates/zray-engine/src/matrix.rs`
 and is unit-tested against real PE/script/archive payloads.
 
 **Anti-false-positive guards** (all regression-tested):
@@ -98,10 +102,10 @@ and is unit-tested against real PE/script/archive payloads.
 * keylogging alone is never a backdoor (hotkey/accessibility tools share the APIs);
 * AMSI/ETW strings only escalate unsigned binaries or ones with injection/C2 evidence;
 * webhook exfil requires credential access or packed code, not just a URL;
-* ZLAG Shield excludes its own executable (it embeds EICAR + AMSI symbols on purpose);
+* Z-Ray excludes its own executable (it embeds EICAR + AMSI symbols on purpose);
 * restored files are hash-whitelisted so the vault can never create a scan loop.
 
-## GUI dashboard (`zlag gui`)
+## GUI dashboard (`zray gui`)
 
 Single embedded HTML/CSS/JS page served from the binary — no Electron, no
 framework, no CDN:
@@ -119,35 +123,35 @@ cannot poke your vault.
 
 ## Installer
 
-`zlag install` (also driven by `installer/zlag-installer.nsi`):
+`zray install` (also driven by `installer/zray-installer.nsi`):
 
-* copies the binary to `%ProgramFiles%\ZLAGShield` (elevated) or
-  `%LOCALAPPDATA%\Programs\ZLAGShield` (no admin) — on Unix `~/.local/bin/zlag`;
-* `Scan with ZLAG Shield` context menu for files **and** folders;
+* copies the binary to `%ProgramFiles%\ZRay` (elevated) or
+  `%LOCALAPPDATA%\Programs\ZRay` (no admin) — on Unix `~/.local/bin/zray`;
+* `Scan with Z-Ray` context menu for files **and** folders;
 * Start Menu + Desktop entry, user `PATH`, HKCU Add/Remove Programs entry;
-* `zlag uninstall` reverses every one of those steps.
+* `zray uninstall` reverses every one of those steps.
 
-Build the `.exe` installer with `makensis installer/zlag-installer.nsi`
+Build the `.exe` installer with `makensis installer/zray-installer.nsi`
 (the Release workflow does this on the Windows runner).
 
 ## Architecture
 
 ```
 crates/
-├── zlag-engine     zero-copy PE parser (goblin), Authenticode, Rich header,
+├── zray-engine     zero-copy PE parser (goblin), Authenticode, Rich header,
 │                   section entropy (UPX/VMProtect/Themida/Electron/…),
 │                   script & Base64 unpacker, aho-corasick EICAR + ~130 patterns,
 │                   4-profile verdict matrix, in-memory sim payloads,
 │                   inflate.rs (RFC 1951) + archive.rs X-Ray + lnk.rs parser
-├── zlag-cache      (size, mtime, blake3-head/tail) cache < 50 µs,
+├── zray-cache      (size, mtime, blake3-head/tail) cache < 50 µs,
 │                   4096-entry LRU with atomic JSON persistence, hash whitelist
-├── zlag-vault      %ProgramData%\ZLAGShield\Quarantine (0700/0600, NTFS ACLs
+├── zray-vault      %ProgramData%\ZRay\Quarantine (0700/0600, NTFS ACLs
 │                   on Windows), kills locking processes, reversible XOR 0x5A
 │                   neutralization, UUID .locked + .meta.json, shred-on-delete
-├── zlag-realtime   debounced notify shield, canary traps, WMI AntiVirusProduct
+├── zray-realtime   debounced notify shield, canary traps, WMI AntiVirusProduct
 │                   sync, AMSI scanner, WinRT toasts with actionable buttons,
 │                   process/module/memory inspector (procfs / ToolHelp)
-└── zlag-cli        the `zlag` binary: CLI + WebUI dashboard + installer
+└── zray-cli        the `zray` binary: CLI + WebUI dashboard + installer
 ```
 
 Cross-platform by design: Windows is the production target; Linux/macOS run the
@@ -159,7 +163,7 @@ toasts) reporting `UnsupportedPlatform` gracefully.
 ```bash
 cargo check --workspace            # zero errors, zero warnings
 cargo test  --workspace            # 61 tests: engine 39, realtime 12, cache 6, vault 4
-./target/release/zlag test-verdicts # 12/12 verdicts
+./target/release/zray test-verdicts # 12/12 verdicts
 ```
 
 CI (`.github/workflows/ci.yml`) runs check (`-D warnings`), tests and a
@@ -176,4 +180,4 @@ GitHub Release when you push a `v*` tag.
   on purge; restore verifies blake3 integrity before writing anything back.
 * The dashboard has no auth but rejects cross-origin POSTs and binds local-only
   semantics; no telemetry, no network calls, no background daemon —
-  `zlag shield` is an ordinary process you start and stop.
+  `zray shield` is an ordinary process you start and stop.

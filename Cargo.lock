@@ -687,18 +687,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "zlag-cache"
+name = "zray-cache"
 version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
  "serde_json",
  "thiserror",
- "zlag-engine",
+ "zray-engine",
 ]
 
 [[package]]
-name = "zlag-cli"
+name = "zray-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -708,14 +708,14 @@ dependencies = [
  "serde_json",
  "walkdir",
  "windows",
- "zlag-cache",
- "zlag-engine",
- "zlag-realtime",
- "zlag-vault",
+ "zray-cache",
+ "zray-engine",
+ "zray-realtime",
+ "zray-vault",
 ]
 
 [[package]]
-name = "zlag-engine"
+name = "zray-engine"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
@@ -729,7 +729,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zlag-realtime"
+name = "zray-realtime"
 version = "0.1.0"
 dependencies = [
  "notify",
@@ -737,13 +737,13 @@ dependencies = [
  "serde_json",
  "thiserror",
  "windows",
- "zlag-cache",
- "zlag-engine",
- "zlag-vault",
+ "zray-cache",
+ "zray-engine",
+ "zray-vault",
 ]
 
 [[package]]
-name = "zlag-vault"
+name = "zray-vault"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -753,6 +753,6 @@ dependencies = [
  "thiserror",
  "uuid",
  "windows",
- "zlag-cache",
- "zlag-engine",
+ "zray-cache",
+ "zray-engine",
 ]

@@ -1,18 +1,18 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/zlag-engine",
-    "crates/zlag-cache",
-    "crates/zlag-vault",
-    "crates/zlag-realtime",
-    "crates/zlag-cli",
+    "crates/zray-engine",
+    "crates/zray-cache",
+    "crates/zray-vault",
+    "crates/zray-realtime",
+    "crates/zray-cli",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-authors = ["ZLAGShield Engineering"]
+authors = ["ZRay Engineering"]
 repository = "https://github.com/MrPcGamerYT/Antivirus"
 
 [workspace.dependencies]
@@ -46,10 +46,10 @@ windows = { version = "0.58", features = [
     "UI_Notifications",
 ] }
 
-zlag-engine = { path = "crates/zlag-engine" }
-zlag-cache = { path = "crates/zlag-cache" }
-zlag-vault = { path = "crates/zlag-vault" }
-zlag-realtime = { path = "crates/zlag-realtime" }
+zray-engine = { path = "crates/zray-engine" }
+zray-cache = { path = "crates/zray-cache" }
+zray-vault = { path = "crates/zray-vault" }
+zray-realtime = { path = "crates/zray-realtime" }
 
 [profile.release]
 opt-level = 3
