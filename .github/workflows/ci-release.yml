@@ -44,6 +44,7 @@ jobs:
         run: |
           cargo test --workspace 2>&1 | tee /tmp/cargo-test.out || {
             { echo '```'; echo 'cargo test output (tail):'; tail -n 200 /tmp/cargo-test.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(tr '\n' ' ' < /tmp/cargo-test.out | tail -c 3000)"
             exit 1
           }
 
@@ -78,6 +79,7 @@ jobs:
         run: |
           cargo check --workspace --all-targets 2>&1 | tee /tmp/win-check.out || {
             { echo '```'; echo 'windows cargo check output (tail):'; tail -n 150 /tmp/win-check.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(tr '\n' ' ' < /tmp/win-check.out | tail -c 3000)"
             exit 1
           }
 
