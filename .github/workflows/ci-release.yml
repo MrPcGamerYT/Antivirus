@@ -85,7 +85,14 @@ jobs:
           }
 
       - name: cargo test (workspace)
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          cargo test --workspace 2>&1 | tee /tmp/win-test.out || {
+            { echo '```'; echo 'windows cargo test output (tail):'; tail -n 200 /tmp/win-test.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/win-test.out | grep -aE '(^test .* FAILED|panicked at|error\[|failures:)' | sort -u | head -40 | tr '\n' '~')
+            echo "::error::WINDOWS-TEST-FAILURES: $COMBINED"
+            exit 1
+          }
 
       - name: Z-Ray test-verdicts (12/12)
         shell: bash
