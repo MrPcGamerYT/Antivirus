@@ -586,7 +586,6 @@ mod win {
         pt: PointW,
     }
 
-    #[repr(C)]
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassExW(cls: *const WndClassExW) -> u16;
