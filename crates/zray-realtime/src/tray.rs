@@ -322,7 +322,7 @@ mod win {
         style: u32,
         wnd_proc: usize,
         cb_cls_extra: i32,
-        cbWnd_extra: i32,
+        cb_wnd_extra: i32,
         h_instance: isize,
         h_icon: isize,
         h_cursor: isize,
@@ -369,9 +369,7 @@ mod win {
             param: *mut c_void,
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
         fn SetTimer(hwnd: isize, id: usize, ms: u32, proc: usize) -> usize;
-        fn KillTimer(hwnd: isize, id: usize) -> i32;
         fn GetMessageW(msg: *mut MsgW, hwnd: isize, min: u32, max: u32) -> i32;
         fn TranslateMessage(msg: *const MsgW) -> i32;
         fn DispatchMessageW(msg: *const MsgW) -> isize;
@@ -434,7 +432,6 @@ mod win {
         fn Polygon(hdc: isize, pts: *const PointW, count: i32) -> i32;
         fn MoveToEx(hdc: isize, x: i32, y: i32, prev: *mut PointW) -> i32;
         fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
-        fn GetStockObject(obj: i32) -> isize;
     }
 
     #[link(name = "shell32")]
@@ -458,7 +455,6 @@ mod win {
     const MF_STRING: u32 = 0x0000;
     const MF_SEPARATOR: u32 = 0x0800;
     const IDC_ARROW: *const u16 = 32512 as *const u16;
-    const NULL_BRUSH: i32 = 5;
 
     const fn rgb(r: u8, g: u8, b: u8) -> u32 {
         r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
@@ -795,7 +791,7 @@ mod win {
                     style: 0,
                     wnd_proc: host_proc as usize,
                     cb_cls_extra: 0,
-                    cbWnd_extra: 0,
+                    cb_wnd_extra: 0,
                     h_instance: GetModuleHandleW(std::ptr::null()),
                     h_icon: 0,
                     h_cursor: LoadCursorW(0, IDC_ARROW),

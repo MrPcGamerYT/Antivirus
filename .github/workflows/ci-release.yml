@@ -79,7 +79,8 @@ jobs:
         run: |
           cargo check --workspace --all-targets 2>&1 | tee /tmp/win-check.out || {
             { echo '```'; echo 'windows cargo check output (tail):'; tail -n 150 /tmp/win-check.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            sed 's/\x1b\[[0-9;]*m//g' /tmp/win-check.out | awk '/^error(\[|: )/ && $0 !~ /could not compile/ { buf=$0; if (getline nxt > 0 && nxt ~ /-->/) { gsub(/^[ \t]+/, "", nxt); buf = buf " | " nxt } print buf }' | sort -u | head -8 | while IFS= read -r l; do echo "::error::$l"; done
+            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/win-check.out | awk '/^error(\[|: )/ && $0 !~ /could not compile/ { buf=$0; if (getline nxt > 0 && nxt ~ /-->/) { gsub(/^[ \t]+/, "", nxt); buf = buf " | " nxt } print buf }' | sort -u | head -40 | tr '\n' '~')
+            echo "::error::WINDOWS-CHECK-ERRORS: $COMBINED"
             exit 1
           }
 
