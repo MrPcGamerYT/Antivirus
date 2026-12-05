@@ -1,0 +1,35 @@
+name: rustfmt auto-fix
+
+# Dispatch-only helper: runs `cargo fmt` on a branch and pushes the result.
+# Used to keep the fmt gate green without a local rustfmt install.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: arena/b2157012-antivirus
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustup component add rustfmt
+
+      - name: cargo fmt
+        run: cargo fmt --all
+
+      - name: Commit & push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "already formatted"
+          else
+            git commit -m "style: cargo fmt --all"
+            git push origin HEAD:arena/b2157012-antivirus
+          fi
