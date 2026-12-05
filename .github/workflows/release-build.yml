@@ -1,0 +1,186 @@
+name: Release Builder
+
+# Separate builder (build → versioned installer → GitHub release):
+#   build-linux    — cargo release build, zray-linux-x86_64 + tarball
+#   build-windows  — cargo release build, portable zip + raw exe +
+#                    NSIS installer stamped with the release version
+#   release        — SHA256SUMS.txt + gh release create/upload
+# Trigger: push a v* tag (version = tag) or dispatch manually (version input).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without v prefix (e.g. 0.3.0); falls back to tag, then Cargo.toml"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: build-linux (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Resolve version
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]'; then
+            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "building Z-Ray v$VER (linux)"
+
+      - name: Build release binary
+        run: cargo build --release --bin zray
+
+      - name: Package linux assets
+        run: |
+          cp target/release/zray zray-linux-x86_64
+          tar -czf zray-linux-x86_64.tar.gz zray-linux-x86_64
+          sha256sum zray-linux-x86_64 zray-linux-x86_64.tar.gz > SHA256SUMS-linux.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: |
+            zray-linux-x86_64
+            zray-linux-x86_64.tar.gz
+            SHA256SUMS-linux.txt
+          if-no-files-found: error
+
+  build-windows:
+    name: build-windows (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable-msvc)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]'; then
+            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "building Z-Ray v$VER (windows)"
+
+      - name: Build release binary
+        run: cargo build --release --bin zray
+
+      - name: Package windows assets
+        shell: bash
+        run: |
+          stage="dist/ZRay-Portable-Windows-x64"
+          mkdir -p "$stage"
+          cp target/release/zray.exe "$stage/"
+          cp README.md "$stage/" 2>/dev/null || true
+          7z a dist/ZRay-Portable-Windows-x64.zip "$stage/*"
+          # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
+          cp target/release/zray.exe dist/zray-windows-x64.exe
+
+      - name: Build versioned installer (NSIS)
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL='*'
+          # Stamp the release version into the installer script
+          sed -i "s/^!define PRODUCT_VERSION .*/!define PRODUCT_VERSION        \"${VER}\"/" installer/zray-installer.nsi
+          grep 'PRODUCT_VERSION ' installer/zray-installer.nsi | head -2
+
+          CHOCO=$(command -v choco || echo "/c/ProgramData/chocolatey/bin/choco.exe")
+          RC=0
+          "$CHOCO" install nsis -y --no-progress > /tmp/choco.out 2>&1 || RC=$?
+          MAKENSIS=$( (find "/c/Program Files" "/c/Program Files (x86)" "/c/ProgramData/chocolatey" -iname makensis.exe 2>/dev/null || true) | head -1)
+          if [ -z "$MAKENSIS" ]; then
+            echo "::error::makensis not found after choco (rc=$RC): $(tail -c 900 /tmp/choco.out | tr '\n' '~')"
+            exit 1
+          fi
+
+          NSRC=0
+          "$MAKENSIS" installer/zray-installer.nsi > /tmp/nsis.out 2>&1 || NSRC=$?
+          if [ "$NSRC" != 0 ]; then
+            # One-shot diagnosis: install layout + usage + minimal probe script
+            PRC=0
+            printf 'OutFile "probe.exe"\nSection\nSectionEnd\n' > probe.nsi
+            "$MAKENSIS" probe.nsi > /tmp/probe.out 2>&1 || PRC=$?
+            USAGE=$( ("$MAKENSIS" 2>&1 || true) | tr '\n' '~' | head -c 500)
+            DIAG="choco_rc=$RC | makensis=$MAKENSIS | dir=$( (ls "$(dirname "$MAKENSIS")" 2>/dev/null || true) | tr '\n' ',') | usage=$USAGE | script_rc=$NSRC script_out=$(tr '\n' '~' < /tmp/nsis.out | head -c 2500) | probe_rc=$PRC probe_out=$(tr '\n' '~' < /tmp/probe.out | head -c 1200)"
+            echo "::error::NSIS-DIAG: $DIAG"
+            exit 1
+          fi
+
+          mkdir -p dist
+          cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: |
+            dist/ZRay-Setup-x86_64.exe
+            dist/ZRay-Portable-Windows-x64.zip
+            dist/zray-windows-x64.exe
+          if-no-files-found: error
+
+  release:
+    name: release (publish)
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]'; then
+            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "TAG=v$VER" >> "$GITHUB_ENV"
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: SHA256SUMS.txt + publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum zray-linux-x86_64 zray-linux-x86_64.tar.gz zray-windows-x64.exe ZRay-Portable-Windows-x64.zip ZRay-Setup-x86_64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          NOTES=$(cat <<EOF
+          Z-Ray Antivirus & X-Ray Security — by Team Z-Lag
+
+          Zero Lag. Zero False Positives. 100% Explainable X-Ray Security.
+
+          Assets: ZRay-Setup-x86_64.exe (installer v${VER}), ZRay-Portable-Windows-x64.zip,
+          zray-windows-x64.exe, zray-linux-x86_64, zray-linux-x86_64.tar.gz, SHA256SUMS.txt.
+          EOF
+          )
+          ASSETS=(ZRay-Setup-x86_64.exe ZRay-Portable-Windows-x64.zip zray-windows-x64.exe zray-linux-x86_64 zray-linux-x86_64.tar.gz SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "Z-Ray $TAG — by Team Z-Lag" --notes "$NOTES"
+          fi
+          gh release view "$TAG"

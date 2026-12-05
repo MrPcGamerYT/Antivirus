@@ -1,23 +1,16 @@
-name: CI & Release
+name: CI
 
-# One pipeline for everything (spec §6):
-#   push (main/master/arena/**) · pull_request · workflow_dispatch · v* tags
-# Jobs:
+# Test pipeline: push (main/master/arena/**) · pull_request · workflow_dispatch
 #   test-linux              — fmt, check, tests, 12/12 verdicts, X-Ray + vault loops
 #   build-and-test-windows  — full cfg(windows) compile (0 warnings), live
-#                             scan-memory, LTO build, NSIS setup, SHA256SUMS
-#   release                 — official GitHub Release on v* tags / dispatch
+#                             scan-memory, LTO build, portable zip
+# Releases are built by the separate "Release Builder" workflow (release-build.yml).
 
 on:
   push:
     branches: [main, master, "arena/**"]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to publish (e.g. v0.3.0)"
-        required: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -116,52 +109,13 @@ jobs:
           # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
           cp target/release/zray.exe dist/zray-windows-x64.exe
 
-      - name: Compile ZRay-Setup-x86_64.exe (NSIS)
-        shell: bash
-        run: |
-          CHOCO=$(command -v choco || echo "/c/ProgramData/chocolatey/bin/choco.exe")
-          RC=0
-          "$CHOCO" install nsis -y --no-progress > /tmp/choco.out 2>&1 || RC=$?
-          MAKENSIS=$( (find "/c/Program Files" "/c/Program Files (x86)" "/c/ProgramData/chocolatey" -iname makensis.exe 2>/dev/null || true) | head -1)
-          if [ -z "$MAKENSIS" ]; then
-            TAIL=$(tail -c 1200 /tmp/choco.out | tr '\n' '~')
-            echo "::error::NSIS diag: choco_rc=$RC choco_tail=$TAIL"
-            exit 1
-          fi
-          echo "using $MAKENSIS (choco_rc=$RC)"
-          NSRC=0
-          "$MAKENSIS" /V4 installer/zray-installer.nsi > /tmp/nsis.out 2>&1 || NSRC=$?
-          if [ "$NSRC" != 0 ]; then
-            FLAT=$(tr '\n' '~' < /tmp/nsis.out | head -c 60000)
-            echo "::error::makensis rc=$NSRC out=$FLAT"
-            exit 1
-          fi
-          mkdir -p dist
-          cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
-
-      - name: SHA256SUMS.txt
-        shell: bash
-        run: |
-          cd dist
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum * > SHA256SUMS.txt
-          else
-            certutil -hashfile ZRay-Setup-x86_64.exe SHA256 | sed -n '2p' > sum_setup.txt
-            certutil -hashfile ZRay-Portable-Windows-x64.zip SHA256 | sed -n '2p' > sum_zip.txt
-            echo "$(cat sum_setup.txt)  ZRay-Setup-x86_64.exe" > SHA256SUMS.txt
-            echo "$(cat sum_zip.txt)  ZRay-Portable-Windows-x64.zip" >> SHA256SUMS.txt
-            rm -f sum_setup.txt sum_zip.txt
-          fi
-          cat SHA256SUMS.txt
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-packages
           path: |
-            dist/ZRay-Setup-x86_64.exe
             dist/ZRay-Portable-Windows-x64.zip
-            dist/SHA256SUMS.txt
+            dist/zray-windows-x64.exe
           if-no-files-found: error
 
   package-linux:
@@ -188,49 +142,3 @@ jobs:
           path: |
             dist/zray-linux-x86_64.tar.gz
             dist/SHA256SUMS-linux.txt
-
-  release:
-    name: release (v* tags / dispatch)
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [build-and-test-windows, package-linux]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download packages
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Merge checksums
-        run: |
-          cd dist
-          cat SHA256SUMS.txt SHA256SUMS-linux.txt 2>/dev/null | sort -k2 > SHA256SUMS.txt.merged || true
-          if [ -s SHA256SUMS.txt.merged ]; then mv SHA256SUMS.txt.merged SHA256SUMS.txt; else rm -f SHA256SUMS.txt.merged; fi
-          cat SHA256SUMS.txt 2>/dev/null || true
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
-          case "$TAG" in
-            v*) ;;
-            *) echo "not a release tag: $TAG"; exit 1 ;;
-          esac
-          NOTES="Z-Ray Antivirus & X-Ray Security — by Team Z-Lag
-
-          Zero Lag. Zero False Positives. 100% Explainable X-Ray Security.
-
-          Includes ZRay-Setup-x86_64.exe, ZRay-Portable-Windows-x64.zip,
-          zray-linux-x86_64.tar.gz and SHA256SUMS.txt."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/ZRay-Setup-x86_64.exe dist/ZRay-Portable-Windows-x64.zip dist/zray-windows-x64.exe dist/zray-linux-x86_64 dist/zray-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
-              --title "Z-Ray ${TAG} — by Team Z-Lag" --notes "$NOTES"
-          fi
