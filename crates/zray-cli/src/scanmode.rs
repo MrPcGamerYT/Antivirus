@@ -759,7 +759,6 @@ pub fn parse_reg_query(output: &str) -> Vec<(String, String)> {
     out
 }
 
-#[cfg(any(not(windows), test))]
 /// `crontab`/`/etc/crontab` line → command portion (pure, testable).
 pub fn parse_cron_command(line: &str) -> Option<String> {
     let t = line.trim();
