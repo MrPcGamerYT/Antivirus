@@ -75,7 +75,11 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo check --workspace --all-targets
+        run: |
+          cargo check --workspace --all-targets 2>&1 | tee /tmp/win-check.out || {
+            { echo '```'; echo 'windows cargo check output (tail):'; tail -n 150 /tmp/win-check.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
 
       - name: cargo test (workspace)
         run: cargo test --workspace
