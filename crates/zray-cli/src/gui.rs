@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::native_chromium;
+
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024 * 1024; // upload cap: 64 MB
 
@@ -38,8 +40,14 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     let url = format!("http://127.0.0.1:{port}/");
     println!("Z-Ray dashboard → {url}");
     println!("  drag & drop files, scan paths, manage the vault");
+    native_chromium::set_port(port);
+    // Native Chromium notification mini-window (Windows); elsewhere cards
+    // render on the console and /notify-popup previews them.
+    zray_realtime::custom_notify::set_native_spawner(|| {
+        native_chromium::spawn_notification_window()
+    });
     if open_browser {
-        open_default_browser_inner(&url);
+        native_chromium::launch_main_window(port);
     }
 
     // Live installer & registry sentry (Windows: real key diff + installer
@@ -71,6 +79,11 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
                         .ok()
                         .and_then(|id| zray_realtime::registry_sentry::abort_installer(id).ok()),
                     CardAction::OpenFull => None,
+                    CardAction::UndoRegistryKey => action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::revert(id).ok()),
                     other => {
                         println!(
                             "[hud] {other:?} (context: {}) — file actions need `zray shield`",
@@ -99,7 +112,7 @@ pub(crate) fn open_browser_url(url: &str) {
     open_default_browser_inner(url)
 }
 
-fn open_default_browser_inner(url: &str) {
+pub(crate) fn open_default_browser_inner(url: &str) {
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
@@ -272,8 +285,8 @@ fn respond_json(stream: &mut TcpStream, status: &str, value: &Value) {
 fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result<()> {
     let req = read_request(&mut stream)?;
 
-    // ---- API routes ------------------------------------------------------
-    if req.path.starts_with("/api/") {
+    // ---- API routes (+ the native notification page) ---------------------
+    if req.path.starts_with("/api/") || req.path == "/notify-popup" {
         if req.method == "POST" && !req.origin_allowed() {
             respond_json(
                 &mut stream,
@@ -394,6 +407,136 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                         "200 OK",
                         &json!({"ok": false, "error": e.to_string()}),
                     ),
+                }
+            }
+            ("GET", "/notify-popup") => {
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    native_chromium::NOTIFY_POPUP_HTML.as_bytes(),
+                );
+            }
+            ("GET", "/api/notify/last") => {
+                respond_json(&mut stream, "200 OK", &native_chromium::notify_last_json());
+            }
+            ("POST", "/api/notify/close") => {
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &native_chromium::close_notification(),
+                );
+            }
+            ("POST", "/api/notify/action") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let name = parsed.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                let context = parsed.get("context").and_then(|c| c.as_str()).unwrap_or("");
+                use zray_realtime::custom_notify::CardAction;
+                let mapped = match name {
+                    "Quarantine" => Some(CardAction::Quarantine),
+                    "AllowWhitelist" => Some(CardAction::AllowWhitelist),
+                    "TrustOptimizer" => Some(CardAction::TrustOptimizer),
+                    "UndoRegistryKey" => Some(CardAction::UndoRegistryKey),
+                    "AllowInstall" => Some(CardAction::AllowInstall),
+                    "UndoInstallerChanges" => Some(CardAction::UndoInstallerChanges),
+                    "AbortInstaller" => Some(CardAction::AbortInstaller),
+                    "OpenFull" => Some(CardAction::OpenFull),
+                    "Shred" => Some(CardAction::Shred),
+                    "RestoreAllow" => Some(CardAction::RestoreAllow),
+                    "Quarantined" => Some(CardAction::Quarantined),
+                    _ => None,
+                };
+                match mapped {
+                    Some(action) => {
+                        zray_realtime::custom_notify::push_action(action, context);
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": true }));
+                    }
+                    None => respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": format!("unknown action: {name}") }),
+                    ),
+                }
+            }
+            ("GET", "/api/registry/state") => {
+                let snap = zray_realtime::registry_sentry::snapshot();
+                let value = serde_json::to_value(&snap)
+                    .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                respond_json(&mut stream, "200 OK", &value);
+            }
+            ("GET", "/api/registry/events") => {
+                let snap = zray_realtime::registry_sentry::snapshot();
+                respond_json(&mut stream, "200 OK", &json!({ "events": snap.events }));
+            }
+            ("GET", "/api/registry/sessions") => {
+                let snap = zray_realtime::registry_sentry::snapshot();
+                respond_json(&mut stream, "200 OK", &json!({ "sessions": snap.sessions }));
+            }
+            ("POST", "/api/registry/revert") | ("POST", "/api/registry/trust") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+                let result = if req.path.ends_with("revert") {
+                    zray_realtime::registry_sentry::revert(id)
+                } else {
+                    zray_realtime::registry_sentry::trust_event(id)
+                };
+                match result {
+                    Ok(detail) => respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": true, "detail": detail }),
+                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
+                }
+            }
+            ("POST", "/api/registry/allow")
+            | ("POST", "/api/registry/undo")
+            | ("POST", "/api/registry/abort") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("session").and_then(|i| i.as_u64()).unwrap_or(0);
+                let result = if req.path.ends_with("allow") {
+                    zray_realtime::registry_sentry::allow_installer(id)
+                } else if req.path.ends_with("undo") {
+                    zray_realtime::registry_sentry::undo_session(id)
+                } else {
+                    zray_realtime::registry_sentry::abort_installer(id)
+                };
+                match result {
+                    Ok(detail) => respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": true, "detail": detail }),
+                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
+                }
+            }
+            ("POST", "/api/registry/simulate/optimizer") => {
+                match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
+                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
+                }
+            }
+            ("POST", "/api/registry/simulate/installer") => {
+                match zray_realtime::registry_sentry::simulate_installer() {
+                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
+                }
+            }
+            ("POST", "/api/registry/simulate/trojanized")
+            | ("POST", "/api/registry/simulate/hijack") => {
+                match zray_realtime::registry_sentry::simulate_hijack() {
+                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("GET", "/api/sentry") => {
@@ -850,13 +993,16 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
 
 <!-- ======================= INSTALLER & REGISTRY SENTRY ======================= -->
 <section class="panel" id="p-sentry">
-  <h2>📦 Installer &amp; Registry Sentry</h2>
+  <h2>📦 Registry &amp; Installer Sentry</h2>
   <div class="sub">Live chronological registry translation stream — every write classified
     (🟢 startup · 🟡 license patch · 🔵 optimizer tweak · 🔴 hostile hijack) with one-click
-    revert, plus installer lifecycle sessions with Installation Activity Summaries.</div>
+    revert, installer lifecycle sessions, and the native Chromium notification preview.</div>
   <div class="card">
     <div class="row" style="margin-top:0">
-      <button onclick="sentrySimulate()">🔔 Simulate Optimizer Registry Tweaks</button>
+      <button onclick="regSim('optimizer')">Simulate Optimizer Tweaks</button>
+      <button onclick="regSim('installer')">Simulate Installer</button>
+      <button onclick="regSim('trojanized')">Simulate Trojanized Optimizer</button>
+      <button onclick="openNotifyPreview()">Open /notify-popup Preview</button>
       <span class="sub" id="seMsg" style="margin:0"></span>
     </div>
     <div class="sub" id="seSummary" style="margin-top:8px"></div>
@@ -1077,7 +1223,7 @@ async function upd(action){
 const SE_BADGE={startup:['🟢','startup'],license:['🟡','license'],
   optimizer:['🔵','optimizer'],hostile:['🔴','hostile'],other:['⚪','other']};
 async function loadSentry(){
-  const s=await jget('/api/sentry');
+  const s=await jget('/api/registry/state');
   if(!s||!Array.isArray(s.events))return;
   const tb=$('seTable').querySelector('tbody');
   const sum=$('seSummary');
@@ -1106,14 +1252,16 @@ async function loadSentry(){
   tb.innerHTML=html;
   $('seMsg').textContent='';}
 async function sentryRevert(id){
-  const r=await jpost('/api/sentry/revert',{id});
+  const r=await jpost('/api/registry/revert',{id});
   $('seMsg').textContent=r.ok?('✓ '+r.detail):('revert failed: '+(r.error||''));
   loadSentry();}
-async function sentrySimulate(){
-  $('seMsg').textContent='simulating…';
-  const r=await jpost('/api/sentry/simulate');
-  $('seMsg').textContent=r.ok?('✓ '+r.summary):('simulate failed: '+(r.error||''));
+async function regSim(kind){
+  $('seMsg').textContent='simulating '+kind+'…';
+  const r=await jpost('/api/registry/simulate/'+kind);
+  $('seMsg').textContent=r.ok?(('✓ '+(r.summary||('simulated '+kind+' — '+
+    (r.events?r.events.length:0)+' event(s)')))):('simulate failed: '+(r.error||''));
   loadSentry();}
+function openNotifyPreview(){window.open('/notify-popup','zray-notify');}
 
 /* ---------- deep X-Ray link (?file=) ---------- */
 (function(){

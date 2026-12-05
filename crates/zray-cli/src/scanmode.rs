@@ -1060,6 +1060,14 @@ pub fn apply_actions(actions: &[PendingAction], report: &ScanReport, path: &Path
                     }
                 }
             }
+            custom_notify::CardAction::UndoRegistryKey => {
+                if let Ok(id) = a.context.parse::<u64>() {
+                    match zray_realtime::registry_sentry::revert(id) {
+                        Ok(d) => println!("  {d}"),
+                        Err(e) => eprintln!("  undo failed: {e}"),
+                    }
+                }
+            }
             custom_notify::CardAction::Quarantined | custom_notify::CardAction::OpenFull => {}
         }
     }
