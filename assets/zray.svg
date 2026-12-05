@@ -74,7 +74,7 @@
     <clipPath id="shieldClip">
       <use href="#shieldPath"/>
     </clipPath>
-    <path id="zPath" d="M 153.6,156.16 L 358.4,156.16 L 171.5,340.5 L 368.64,340.5"/>
+    <path id="zPoly" d="M 199.7,152.7 L 206.6,157.2 L 392.4,157.2 L 344.2,191.5 L 222.1,299.7 L 334.4,300.9 L 340.5,298.1 L 331.1,298.1 L 338.5,296.8 L 238.4,296.0 L 356.4,294.0 L 345.4,299.7 L 339.7,308.3 L 341.7,303.4 L 337.7,304.2 L 320.5,316.8 L 309.1,329.1 L 318.1,332.3 L 127.0,335.6 L 247.4,222.5 L 283.8,193.1 L 196.0,193.5 L 173.9,198.0 L 187.8,168.2 L 183.7,157.6 Z"/>
   </defs>
 
   <!-- transparent field: only the mark's own glow paints outside the shield -->
@@ -100,15 +100,11 @@
   <!-- faint beam continuation outside the shield -->
   <rect x="0" y="254.5" width="512" height="3" fill="url(#beamOuter)" opacity="0.28"/>
 
-  <!-- Z monogram: drop-shadow → glow → chrome body -->
-  <use href="#zPath" transform="translate(5,6)" fill="none" stroke="#01030C"
-       stroke-width="40" stroke-linecap="round" stroke-linejoin="round"
+  <!-- Z monogram (exact playbook silhouette): drop-shadow → glow → chrome -->
+  <use href="#zPoly" transform="translate(5,6)" fill="#01030C"
        opacity="0.5" filter="url(#softShadow)"/>
-  <use href="#zPath" fill="none" stroke="#0065FA" stroke-width="48"
-       stroke-linecap="round" stroke-linejoin="round" opacity="0.6"
-       filter="url(#zGlow)"/>
-  <use href="#zPath" fill="none" stroke="url(#zGrad)" stroke-width="31.2"
-       stroke-linecap="round" stroke-linejoin="round"/>
+  <use href="#zPoly" fill="#0065FA" opacity="0.6" filter="url(#zGlow)"/>
+  <use href="#zPoly" fill="url(#zGrad)"/>
 
   <!-- neon rim + metallic edge -->
   <use href="#shieldPath" fill="none" stroke="url(#strokeGrad)" stroke-width="4.5"

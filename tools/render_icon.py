@@ -6,6 +6,7 @@ downsampling. Dev-only tool: needs numpy; the shipped binary never runs it.
 Usage:  python3 tools/render_icon.py
 
 Palette: electric-blue (playbook.png) — #0055FF/#5AB0FF neon, #B4E1FF→#0065FA Z.
+Shape: the Z is playbook.png's exact angular silhouette (traced polygon).
 """
 #!/usr/bin/env python3
 """Z-Ray official icon — SDF + smoothstep anti-aliased shader renderer.
@@ -59,13 +60,38 @@ OUTLINE = [
     ((0.120, 0.445), (0.070, 0.265), (0.170, 0.120)),  # left shoulder
 ]
 
-# Stylized "Z" monogram: three segments (round caps/joins).
-Z_SEGS = [
-    ((0.300, 0.305), (0.700, 0.305)),  # top bar
-    ((0.700, 0.305), (0.335, 0.665)),  # diagonal
-    ((0.335, 0.665), (0.720, 0.665)),  # bottom bar
-]
-Z_HW = 0.0305  # half stroke width (unit space)
+# Z monogram: exact angular silhouette traced from Z-LAG-OS playbook.png
+# (25-vertex polygon, IoU 0.969 vs the source mask), unit coordinates.
+Z_POLY = np.array(
+    [
+        [0.38995, 0.29825],
+        [0.40351, 0.30702],
+        [0.76635, 0.30702],
+        [0.67225, 0.374],
+        [0.43381, 0.58533],
+        [0.65311, 0.58772],
+        [0.66507, 0.58214],
+        [0.64673, 0.58214],
+        [0.66108, 0.57974],
+        [0.46571, 0.57815],
+        [0.69617, 0.57416],
+        [0.67464, 0.58533],
+        [0.66348, 0.60207],
+        [0.66746, 0.5925],
+        [0.65949, 0.5941],
+        [0.626, 0.61882],
+        [0.60367, 0.64274],
+        [0.62121, 0.64912],
+        [0.24801, 0.6555],
+        [0.48325, 0.43461],
+        [0.55423, 0.37719],
+        [0.38278, 0.37799],
+        [0.33971, 0.38676],
+        [0.36683, 0.32855],
+        [0.35885, 0.30781],
+    ],
+    dtype=np.float32,
+)
 
 
 def bezier_pts(A, C, B, k=72):
@@ -119,15 +145,6 @@ def poly_inside(X, Y, poly):
         inside ^= cond & (X < xint)
         j = i
     return inside
-
-
-def z_distance(X, Y, n):
-    """Distance to the Z monogram stroke in output pixels."""
-    d = None
-    for a, b in Z_SEGS:
-        di = seg_distance(X, Y, a, b) * n
-        d = di if d is None else np.minimum(d, di)
-    return d
 
 
 def lerp(a, b, t):
@@ -209,25 +226,28 @@ def render(n):
     rim = np.exp(-(d / (6.0 * S)) ** 2)
     rgb, alpha = over(rgb, alpha, neon, np.clip(rim * 1.15, 0.0, 1.0))
 
+    # ---- exact playbook Z: polygon SDF (negative inside) ----------------
+    aaw = max(1.2 * S, 0.55)  # AA transition width in px
+    dzs = poly_unsigned(X - 5.0 / n, Y + 6.0 / n, Z_POLY) * n
+    zdu = poly_unsigned(X, Y, Z_POLY)
+    zinside = poly_inside(X, Y, Z_POLY)
+    dz = np.where(zinside, -zdu, zdu) * n
+    outside_z = smoothstep(-aaw, aaw, dz)
+
     # ---- Z drop-shadow (offset probe, bottom-right) ---------------------
-    dzs = z_distance(X - 5.0 / n, Y + 6.0 / n, n)
-    dz = z_distance(X, Y, n)
-    hw = max(Z_HW, 0.9 / n) * n  # keep small frames' stroke ≥ ~1.8px
-    outside_z = smoothstep(hw - 1.0 * max(S, 0.25), hw + 1.0 * max(S, 0.25), dz)
-    sh = np.exp(-np.clip(dzs - hw, 0.0, None) * 0.11 * R) * outside_z * 0.62
+    sh = np.exp(-np.clip(dzs, 0.0, None) * 0.11 * R) * outside_z * 0.62
     rgb = rgb * (1.0 - sh[..., None] * 0.75)
 
     # ---- Z outer glow ---------------------------------------------------
-    zg = np.exp(-np.clip(dz - hw, 0.0, None) * 0.070 * R) * 0.50 * outside_z
+    zg = np.exp(-np.clip(dz, 0.0, None) * 0.070 * R) * 0.50 * outside_z
     rgb = screen(rgb, NEON_B, zg)
 
-    # ---- Z body: chrome-white → mint → azure gradient -------------------
+    # ---- Z body: chrome-white → icy → electric gradient ------------------
     tz = np.clip((X + Y) * 0.5, 0.0, 1.0)
     zc = np.where(tz[..., None] < 0.5,
                   lerp(Z_WHITE, Z_MID, tz * 2.0),
                   lerp(Z_MID, Z_LOW, (tz - 0.5) * 2.0)).astype(np.float32)
-    aaw = max(1.2 * S, 0.55)  # AA transition width in px
-    z_mask = smoothstep(hw + aaw, hw - aaw, dz)
+    z_mask = smoothstep(aaw, -aaw, dz)
     rgb, alpha = over(rgb, alpha, zc, z_mask)
 
     # ---- piercing horizontal Z-Ray laser at y = 0.5 ---------------------
