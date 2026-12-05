@@ -120,8 +120,13 @@ jobs:
             PRC=0
             printf 'OutFile "probe.exe"\nSection\nSectionEnd\n' > probe.nsi
             "$MAKENSIS" probe.nsi > /tmp/probe.out 2>&1 || PRC=$?
-            USAGE=$( ("$MAKENSIS" 2>&1 || true) | tr '\n' '~' | head -c 500)
-            DIAG="choco_rc=$RC | makensis=$MAKENSIS | dir=$( (ls "$(dirname "$MAKENSIS")" 2>/dev/null || true) | tr '\n' ',') | usage=$USAGE | script_rc=$NSRC script_out=$(tr '\n' '~' < /tmp/nsis.out | head -c 2500) | probe_rc=$PRC probe_out=$(tr '\n' '~' < /tmp/probe.out | head -c 1200)"
+            USAGE=$( ("$MAKENSIS" 2>&1 || true) | head -c 400)
+            # script error first (most important); strip newlines in pure bash —
+            # a raw newline would terminate the ::error:: annotation mid-message
+            DIAG="script_rc=$NSRC script_out=$(head -c 2500 /tmp/nsis.out) | probe_rc=$PRC probe_out=$(head -c 1200 /tmp/probe.out) | usage=$USAGE | choco_rc=$RC | makensis=$MAKENSIS | dir=$( (ls "$(dirname "$MAKENSIS")" 2>/dev/null || true) | tr '\n' ',')"
+            DIAG="${DIAG//$'\n'/~}"
+            DIAG="${DIAG//$'\r'/}"
+            { echo '```'; echo "$DIAG"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             echo "::error::NSIS-DIAG: $DIAG"
             exit 1
           fi
