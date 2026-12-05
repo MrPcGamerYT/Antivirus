@@ -446,7 +446,6 @@ fn open_key(key_path: &str) -> Result<usize, String> {
             regsam: u32,
             phkresult: *mut usize,
         ) -> i32;
-        fn RegCloseKey(hkey: usize) -> i32;
     }
     const HKEY_CURRENT_USER: usize = 0x8000_0001;
     const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
@@ -1152,7 +1151,6 @@ fn read_key(key_path: &str) -> Result<usize, String> {
             regsam: u32,
             phkresult: *mut usize,
         ) -> i32;
-        fn RegCloseKey(hkey: usize) -> i32;
     }
     const HKEY_CURRENT_USER: usize = 0x8000_0001;
     const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
@@ -1381,7 +1379,7 @@ fn detect_installer_process() {
             let name = String::from_utf16_lossy(&pentry.szExeFile);
             let lower = name.to_lowercase();
             if pid != 0 && pid != std::process::id() && PATTERNS.iter().any(|p| lower.contains(p)) {
-                let mut state = lock_state();
+                let state = lock_state();
                 let already = state.sessions.iter().any(|s| {
                     s.pid == pid && matches!(s.state, SessionState::Active | SessionState::Allowed)
                 });
