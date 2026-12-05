@@ -492,6 +492,17 @@ pub fn trust_event(id: u64) -> Result<String, String> {
     ))
 }
 
+/// Process path behind one registry event — the exclusion-bridge source for
+/// a Trust click whose context is the event id (Phase 5 WSC sync).
+pub fn event_process_path(id: u64) -> Option<String> {
+    let state = lock_state();
+    state
+        .events
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.process_path.clone())
+}
+
 /// Restore one event's prior state and mark it reverted.
 ///
 /// Windows: byte-faithful `RegSetValueExW` (or `RegDeleteValueW` when the

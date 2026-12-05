@@ -1031,6 +1031,15 @@ pub fn apply_actions(actions: &[PendingAction], report: &ScanReport, path: &Path
                         Err(e) => eprintln!("  whitelist failed: {e}"),
                     }
                 }
+                // Phase 5: bridge the trusted file into Windows Security.
+                if let Ok(entry) =
+                    zray_realtime::wsc::sync_trust_path(&path.display().to_string(), "trust")
+                {
+                    match entry.error {
+                        None => println!("  synced → Windows Security exclusions ({})", entry.path),
+                        Some(err) => eprintln!("  Windows Security sync failed: {err}"),
+                    }
+                }
             }
             custom_notify::CardAction::Shred => match shred_file(path) {
                 Ok(()) => println!("  shredded — file overwritten and removed"),
@@ -1217,13 +1226,20 @@ mod tests {
     fn smart_job_runs_end_to_end_offline() {
         // Run the real three-stage pipeline in a temp sandbox (no network).
         // Point TMPDIR at an empty dir so stage 3 stays deterministic/fast.
+        // The gate + save/restore keep this global TMPDIR mutation from
+        // nesting (or deleting) other tests' temp files mid-flight.
+        let _gate = crate::temp_gate::lock();
         let zone = std::env::temp_dir().join(format!("zray-zone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&zone);
         std::fs::create_dir_all(&zone).unwrap();
+        let old_tmpdir = std::env::var_os("TMPDIR");
         std::env::set_var("TMPDIR", &zone);
         let job = Arc::new(ScanJob::new(1001, "smart"));
         job.run_smart();
-        let _ = std::env::remove_var("TMPDIR");
+        match old_tmpdir {
+            Some(value) => std::env::set_var("TMPDIR", value),
+            None => std::env::remove_var("TMPDIR"),
+        }
         let _ = std::fs::remove_dir_all(&zone);
         let outcome = job.lock().outcome.clone().expect("outcome");
         assert_eq!(outcome.mode, "smart");
@@ -1235,6 +1251,7 @@ mod tests {
 
     #[test]
     fn all_scan_job_on_small_tree() {
+        let _gate = crate::temp_gate::lock();
         let dir = std::env::temp_dir().join(format!("zray-allscan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1255,6 +1272,7 @@ mod tests {
 
     #[test]
     fn index_survives_unreadable_dirs() {
+        let _gate = crate::temp_gate::lock();
         let root = std::env::temp_dir().join(format!("zray-idx-{}", std::process::id()));
         let locked = root.join("locked");
         let _ = std::fs::remove_dir_all(&root);
@@ -1287,6 +1305,7 @@ mod tests {
 
     #[test]
     fn shred_overwrites_and_removes() {
+        let _gate = crate::temp_gate::lock();
         let f = std::env::temp_dir().join(format!("zray-shred-{}.bin", std::process::id()));
         std::fs::write(&f, vec![0xAAu8; 100_000]).unwrap();
         shred_file(&f).unwrap();

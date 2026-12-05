@@ -51,6 +51,38 @@ cargo build --release
 
 Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) · `3` runtime error.
 
+## Phase 4 + 5 — Native Chromium Desktop & Windows Security Sync (v0.4.0)
+
+### 🪟 Native Chromium windows (zero WebView2)
+Cyber-HUD and threat cards render in **custom Win32 windows** drawn by Z-Ray
+itself (DWM rounded corners, taskbar-flashing, hover-highlighted action
+buttons) — no WebView2, no Electron, no browser dependency. `zray shield`
+shows the same cards over a console fallback on every other platform.
+
+### 🗄️ Installer & Registry Sentry with a full explanation matrix
+Every installer/optimizer/registry write is classified live, auto-reverted
+when hostile (Run-key backdoors, webhook C2, IFEO image hijacks), and shown
+in the dashboard with badge, process, key/value, before→after translation and
+**Undo**. Trojanized cracks get a dedicated explanation card.
+
+### 🛡️ Windows Security Sync bridge (Phase 5)
+Malwarebytes-style coexistence with Microsoft Defender, live in the
+dashboard's **🛡️ Windows Security Sync** panel (`GET /api/wsc/status`,
+`POST /api/wsc/mode`, `POST /api/wsc/exclude`):
+
+- **`WscSyncState`** — installed AV products + hex `productState` from
+  `root\SecurityCenter2`, Defender real-time/tamper state, engine & signature
+  versions from `Get-MpComputerStatus`, Z-Ray AMSI readiness, persisted as
+  JSON (`%ProgramData%\ZRay\wsc-sync.json`; deterministic simulation on Linux/macOS CI).
+- **🤝 Smart Coexistence / ⚡ Primary Standalone** — the Malwarebytes-style
+  toggle; standalone mode requests `Set-MpPreference -DisableRealtimeMonitoring`
+  when elevated.
+- **Automatic Defender exclusion sync** — every `✅ Allow / Trust`, every
+  quarantine **Restore**, `zray install` and shield startup bridge the file
+  path into official Windows Defender exclusions (`Add-MpPreference -ExclusionPath`),
+  with revoke support; confirmation badge: *✓ Whitelisted in Z-Ray & Synced
+  to Windows Security Exclusions*.
+
 ## Phase 3 — Z-Pulse Command Center (v0.3.0)
 
 ### ⚡ Smart Scan & 🌐 All Scan (CLI + dashboard)
@@ -204,14 +236,14 @@ toasts) reporting `UnsupportedPlatform` gracefully.
 
 ```bash
 cargo check --workspace            # zero errors, zero warnings
-cargo test  --workspace            # 61 tests: engine 39, realtime 12, cache 6, vault 4
+cargo test  --workspace            # 134 tests: engine 61, realtime 44, cli 19, cache 6, vault 4
 ./target/release/zray test-verdicts # 12/12 verdicts
 ```
 
-CI (`.github/workflows/ci.yml`) runs check (`-D warnings`), tests and a
-release smoke on Ubuntu/Windows/macOS; `.github/workflows/release.yml` builds
-all three platforms, compiles the NSIS installer on Windows and publishes the
-GitHub Release when you push a `v*` tag.
+CI (`.github/workflows/ci-release.yml`) runs check (`-D warnings`), tests
+and packaging on Ubuntu/Windows/macOS; `.github/workflows/release-build.yml`
+builds all three platforms, compiles the NSIS installer on Windows and
+publishes the GitHub Release when you push a `v*` tag.
 
 ## Security notes
 

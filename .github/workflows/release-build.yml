@@ -2,8 +2,10 @@ name: Release Builder
 
 # Separate builder (build → versioned installer → GitHub release):
 #   build-linux    — cargo release build, zray-linux-x86_64 + tarball
-#   build-windows  — cargo release build, portable zip + raw exe +
-#                    NSIS installer stamped with the release version
+#   build-windows  — cargo release build, portable zip (zray.exe + zlag.exe) +
+#                    raw exe + NSIS installer stamped with the release version
+#   build-macos    — universal cargo release build (aarch64 + x86_64),
+#                    zray-macos-universal + tarball
 #   release        — SHA256SUMS.txt + gh release create/upload
 # Trigger: push a v* tag (version = tag) or dispatch manually (version input).
 on:
@@ -91,6 +93,8 @@ jobs:
           stage="dist/ZRay-Portable-Windows-x64"
           mkdir -p "$stage"
           cp target/release/zray.exe "$stage/"
+          # Legacy alias the portable zip has always shipped alongside zray.exe.
+          cp target/release/zray.exe "$stage/zlag.exe"
           cp README.md "$stage/" 2>/dev/null || true
           7z a dist/ZRay-Portable-Windows-x64.zip "$stage/*"
           # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
@@ -156,9 +160,55 @@ jobs:
             dist/zray-windows-x64.exe
           if-no-files-found: error
 
+  build-macos:
+    name: build-macos (macos-latest, universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Resolve version
+        run: |
+          VER="${{ inputs.version }}"
+          VER="${VER#v}"
+          if [ -z "$VER" ]; then VER="${GITHUB_REF_NAME#v}"; fi
+          if ! printf '%s' "$VER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]'; then
+            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "building Z-Ray v$VER (macos universal)"
+
+      - name: Build universal release binary
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --bin zray --target aarch64-apple-darwin
+          cargo build --release --bin zray --target x86_64-apple-darwin
+          lipo -create \
+            -output zray-macos-universal \
+            target/aarch64-apple-darwin/release/zray \
+            target/x86_64-apple-darwin/release/zray
+          file zray-macos-universal
+          ./zray-macos-universal --version
+
+      - name: Package macOS assets
+        run: |
+          tar -czf zray-macos-universal.tar.gz zray-macos-universal
+          sha256sum zray-macos-universal zray-macos-universal.tar.gz > SHA256SUMS-macos.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: |
+            zray-macos-universal
+            zray-macos-universal.tar.gz
+            SHA256SUMS-macos.txt
+          if-no-files-found: error
+
   release:
     name: release (publish)
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -183,18 +233,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum zray-linux-x86_64 zray-linux-x86_64.tar.gz zray-windows-x64.exe ZRay-Portable-Windows-x64.zip ZRay-Setup-x86_64.exe > SHA256SUMS.txt
+          sha256sum zray-linux-x86_64 zray-linux-x86_64.tar.gz zray-windows-x64.exe ZRay-Portable-Windows-x64.zip ZRay-Setup-x86_64.exe zray-macos-universal zray-macos-universal.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
           NOTES=$(cat <<EOF
           Z-Ray Antivirus & X-Ray Security — by Team Z-Lag
 
           Zero Lag. Zero False Positives. 100% Explainable X-Ray Security.
 
-          Assets: ZRay-Setup-x86_64.exe (installer v${VER}), ZRay-Portable-Windows-x64.zip,
-          zray-windows-x64.exe, zray-linux-x86_64, zray-linux-x86_64.tar.gz, SHA256SUMS.txt.
+          Phase 4 + 5: Native Chromium desktop windows, Registry Sentry matrix,
+          and the Windows Security Sync bridge (Defender coexistence + exclusion sync).
+
+          Assets: ZRay-Setup-x86_64.exe (installer v${VER} — custom icon, Explorer
+          context menu, Native Chromium UI, Z-Pulse tray shield),
+          ZRay-Portable-Windows-x64.zip (zray.exe + zlag.exe), zray-windows-x64.exe,
+          zray-linux-x86_64, zray-linux-x86_64.tar.gz,
+          zray-macos-universal (Apple Silicon + Intel), zray-macos-universal.tar.gz,
+          SHA256SUMS.txt.
           EOF
           )
-          ASSETS=(ZRay-Setup-x86_64.exe ZRay-Portable-Windows-x64.zip zray-windows-x64.exe zray-linux-x86_64 zray-linux-x86_64.tar.gz SHA256SUMS.txt)
+          ASSETS=(ZRay-Setup-x86_64.exe ZRay-Portable-Windows-x64.zip zray-windows-x64.exe zray-linux-x86_64 zray-linux-x86_64.tar.gz zray-macos-universal zray-macos-universal.tar.gz SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else

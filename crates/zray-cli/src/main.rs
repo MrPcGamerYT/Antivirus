@@ -16,6 +16,20 @@ mod native_chromium;
 mod scanmode;
 mod updater;
 
+/// Test-only gate serializing every test that reads or mutates the
+/// process-global `TMPDIR` (macOS `std::env::temp_dir()` reads it). Without
+/// it, one test's zone cleanup can delete another test's freshly written
+/// temp files mid-flight (seen as a flaky `path.is_file()` on macOS CI).
+#[cfg(test)]
+pub(crate) mod temp_gate {
+    use std::sync::{Mutex, MutexGuard};
+
+    pub fn lock() -> MutexGuard<'static, ()> {
+        static GATE: Mutex<()> = Mutex::new(());
+        GATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -522,6 +536,13 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
         "  wsc       : {}",
         zray_realtime::wsc::coexistence_summary()
     );
+    // Phase 5: auto-register the vault + this binary with the WSC bridge.
+    for entry in zray_realtime::wsc::register_default_exclusions("shield") {
+        match entry.error {
+            None => println!("  wsc sync  : {} → Defender exclusions", entry.path),
+            Some(err) => println!("  wsc sync  : {} ({err})", entry.path),
+        }
+    }
     println!("{}", c.dim("press Ctrl+C to stop"));
 
     // Live installer & registry sentry (Windows: real key diff + installer
@@ -626,6 +647,21 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                         color.green("[hud]"),
                         action.context
                     );
+                    // Phase 5: bridge the trusted file into Windows Security.
+                    match zray_realtime::wsc::sync_action(action.action, &action.context) {
+                        Some(entry) => match entry.error {
+                            None => println!(
+                                "{} synced {} → Windows Security exclusions",
+                                color.green("[hud]"),
+                                entry.path
+                            ),
+                            Some(err) => println!(
+                                "{} Windows Security sync failed: {err}",
+                                color.red("[hud]")
+                            ),
+                        },
+                        None => {}
+                    }
                 }
                 CardAction::TrustOptimizer => {
                     println!(
@@ -633,6 +669,20 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                         color.green("[hud]"),
                         action.context
                     );
+                    match zray_realtime::wsc::sync_action(action.action, &action.context) {
+                        Some(entry) => match entry.error {
+                            None => println!(
+                                "{} synced {} → Windows Security exclusions",
+                                color.green("[hud]"),
+                                entry.path
+                            ),
+                            Some(err) => println!(
+                                "{} Windows Security sync failed: {err}",
+                                color.red("[hud]")
+                            ),
+                        },
+                        None => {}
+                    }
                 }
                 CardAction::Quarantine => {
                     println!(
@@ -1057,6 +1107,15 @@ fn cmd_quarantine_restore(id: &str) -> i32 {
                 "{}",
                 c.dim("its Blake3 hash is whitelisted — the shield will not re-scan it")
             );
+            // Phase 5: restored files are also bridged into Windows Security.
+            if let Ok(entry) =
+                zray_realtime::wsc::sync_trust_path(&path.display().to_string(), "restore")
+            {
+                match entry.error {
+                    None => println!("{}", c.dim("synced → Windows Security exclusions")),
+                    Some(err) => println!("{}", c.dim(&format!("Defender sync: {err}"))),
+                }
+            }
             0
         }
         Err(e) => {

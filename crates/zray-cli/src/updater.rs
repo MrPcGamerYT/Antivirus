@@ -159,7 +159,12 @@ pub fn target_asset_name() -> &'static str {
     {
         "zray-linux-x86_64"
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(all(not(windows), target_os = "macos"))]
+    {
+        // Universal binary published by release-build.yml's build-macos job.
+        "zray-macos-universal"
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         "zray-linux-x86_64"
     }
@@ -557,6 +562,7 @@ mod tests {
 
     #[test]
     fn rules_file_load_and_scan() {
+        let _gate = crate::temp_gate::lock();
         let dir = std::env::temp_dir().join(format!("zray-rules-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

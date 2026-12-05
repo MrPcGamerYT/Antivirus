@@ -390,7 +390,13 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     return Ok(());
                 }
                 let result = if req.path.ends_with("restore") {
-                    zray_vault::restore_file(id).map(|p| p.display().to_string())
+                    zray_vault::restore_file(id).map(|p| {
+                        // Phase 5: restored files are re-whitelisted into the
+                        // Windows Security exclusion bridge as well.
+                        let text = p.display().to_string();
+                        let _ = zray_realtime::wsc::sync_trust_path(&text, "restore");
+                        text
+                    })
                 } else if req.path.ends_with("whitelist") {
                     zray_vault::whitelist_file(id).map(|h| format!("whitelisted {h}"))
                 } else {
@@ -448,8 +454,38 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 };
                 match mapped {
                     Some(action) => {
+                        // Phase 5: Allow / Trust immediately bridge the card's
+                        // file into Windows Security exclusions and return the
+                        // spec confirmation badge.
+                        let detail = match action {
+                            CardAction::AllowWhitelist
+                            | CardAction::TrustOptimizer
+                            | CardAction::RestoreAllow => {
+                                match zray_realtime::wsc::sync_action(action, context) {
+                                    Some(entry) => match entry.error {
+                                        None => {
+                                            "Whitelisted in Z-Ray & Synced to Windows Security Exclusions"
+                                                .to_string()
+                                        }
+                                        Some(e) => format!(
+                                            "Whitelisted in Z-Ray — Windows Security sync failed: {e}"
+                                        ),
+                                    },
+                                    None => "Whitelisted in Z-Ray".to_string(),
+                                }
+                            }
+                            _ => String::new(),
+                        };
                         zray_realtime::custom_notify::push_action(action, context);
-                        respond_json(&mut stream, "200 OK", &json!({ "ok": true }));
+                        if detail.is_empty() {
+                            respond_json(&mut stream, "200 OK", &json!({ "ok": true }));
+                        } else {
+                            respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({ "ok": true, "detail": detail }),
+                            );
+                        }
                     }
                     None => respond_json(
                         &mut stream,
@@ -481,11 +517,21 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     zray_realtime::registry_sentry::trust_event(id)
                 };
                 match result {
-                    Ok(detail) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": true, "detail": detail }),
-                    ),
+                    Ok(detail) => {
+                        // Phase 5: trusting a registry/optimizer event also
+                        // bridges its process into Windows Security exclusions.
+                        if req.path.ends_with("trust") {
+                            let _ = zray_realtime::wsc::sync_action(
+                                zray_realtime::custom_notify::CardAction::TrustOptimizer,
+                                &id.to_string(),
+                            );
+                        }
+                        respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({ "ok": true, "detail": detail }),
+                        )
+                    }
                     Err(e) => {
                         respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
                     }
@@ -544,6 +590,87 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 let value = serde_json::to_value(&snap)
                     .unwrap_or_else(|e| json!({ "error": e.to_string() }));
                 respond_json(&mut stream, "200 OK", &value);
+            }
+            ("GET", "/api/wsc/status") => {
+                let report = zray_realtime::wsc::status();
+                let value = serde_json::to_value(&report)
+                    .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                respond_json(&mut stream, "200 OK", &value);
+            }
+            ("POST", "/api/wsc/mode") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let raw = parsed.get("mode").and_then(|m| m.as_str()).unwrap_or("");
+                let mode = match raw {
+                    "coexistence" | "coexistence_mode" | "smart" => {
+                        Some(zray_realtime::wsc::SyncMode::CoexistenceMode)
+                    }
+                    "primary" | "primary_standalone" | "primary_standalone_mode" | "standalone" => {
+                        Some(zray_realtime::wsc::SyncMode::PrimaryStandaloneMode)
+                    }
+                    _ => None,
+                };
+                match mode {
+                    Some(mode) => match zray_realtime::wsc::set_mode(mode) {
+                        Ok(report) => {
+                            let value = serde_json::to_value(&report)
+                                .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                            respond_json(&mut stream, "200 OK", &value);
+                        }
+                        Err(e) => respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({ "ok": false, "error": e.to_string() }),
+                        ),
+                    },
+                    None => respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": format!("unknown mode: {raw}") }),
+                    ),
+                }
+            }
+            ("POST", "/api/wsc/exclude") => {
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let path = parsed.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                if path.trim().is_empty() {
+                    respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "ok": false, "error": "missing path" }),
+                    );
+                    return Ok(());
+                }
+                let remove = parsed
+                    .get("remove")
+                    .and_then(|r| r.as_bool())
+                    .unwrap_or(false);
+                let outcome = if remove {
+                    zray_realtime::wsc::remove_defender_exclusion(path)
+                        .map(|detail| json!({ "ok": true, "detail": detail }))
+                } else {
+                    zray_realtime::wsc::sync_defender_exclusion(path).map(|entry| {
+                        match &entry.error {
+                            None => json!({
+                                "ok": true,
+                                "detail": "Whitelisted in Z-Ray & Synced to Windows Security Exclusions",
+                                "exclusion": entry,
+                            }),
+                            Some(e) => json!({
+                                "ok": false,
+                                "error": format!("Windows Security sync failed: {e}"),
+                                "exclusion": entry,
+                            }),
+                        }
+                    })
+                };
+                match outcome {
+                    Ok(value) => respond_json(&mut stream, "200 OK", &value),
+                    Err(e) => respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({ "ok": false, "error": e.to_string() }),
+                    ),
+                }
             }
             ("POST", "/api/sentry/revert") => {
                 let parsed: Value =
@@ -852,6 +979,7 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <button data-p="sentry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Installer &amp; Registry Sentry</button>
     <button data-p="procs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 2.5v4M14 2.5v4M10 17.5v4M14 17.5v4M2.5 10h4M2.5 14h4M17.5 10h4M17.5 14h4"/></svg>Process Inspector</button>
     <button data-p="update"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 20h15"/></svg>Updater &amp; Rules</button>
+    <button data-p="wsc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Security Sync</button>
   </nav>
   <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
 </aside>
@@ -1013,6 +1141,34 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
   </div>
 </section>
 
+<section class="panel" id="p-wsc">
+  <h2>🛡️ Windows Security Sync</h2>
+  <div class="sub">Two-way bridge to Microsoft Windows Security — Malwarebytes-style coexistence: Z-Ray's trusted files are synced into Official Windows Defender Exclusions so Defender never false-deletes a crack, mod, or optimizer you trusted.</div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <b id="wscLine" style="color:var(--ok)">—</b>
+      <span class="sp"></span>
+      <button class="mini" onclick="loadWsc()">↻ Refresh</button>
+    </div>
+    <div class="sub" id="wscDetail" style="margin-top:4px">—</div>
+    <div class="row" style="margin-top:8px">
+      <button class="mini on" id="wscModeC" style="min-height:38px" onclick="setWscMode('coexistence')">🤝 Smart Coexistence Mode</button>
+      <button class="mini" id="wscModeP" style="min-height:38px" onclick="setWscMode('primary')">⚡ Primary Standalone Mode</button>
+    </div>
+    <div class="sub" id="wscNote" style="margin-top:4px"></div>
+    <div id="wscAvs" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <b>Windows Defender Exclusions</b>
+      <span class="sp"></span>
+      <input id="wscPath" style="flex:1;min-width:180px" placeholder="C:\path\to\trusted-file.exe">
+      <button class="mini" onclick="wscExclude()">+ Sync</button>
+    </div>
+    <div id="wscExcl" class="sub" style="margin-top:4px">—</div>
+  </div>
+</section>
+
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1032,6 +1188,7 @@ document.getElementById('nav').addEventListener('click',e=>{
   if(b.dataset.p==='vault')loadVault();
   if(b.dataset.p==='sentry')loadSentry();
   if(b.dataset.p==='update')loadUpdate();
+  if(b.dataset.p==='wsc')loadWsc();
 });
 
 /* ---------- status / Z-Pulse ---------- */
@@ -1129,7 +1286,7 @@ function renderProgress(p){
 async function cancelScan(){await jpost('/api/scan/cancel',{});}
 
 /* ---------- vault ---------- */
-let vaultItems=[],vaultDetail=null;
+let vaultItems=[],vaultDetailId=null;
 async function loadVault(){
   const v=await jget('/api/vault');
   if(!Array.isArray(v))return;
@@ -1149,7 +1306,7 @@ function renderVault(){
       '<button class="mini ghost" onclick="whitelist(\''+esc(id)+'\')">Whitelist</button> '+
       '<button class="mini danger" onclick="shred(\''+esc(id)+'\')">Delete</button> '+
       '<button class="mini ghost" onclick="vaultDetail(\''+esc(id)+'\')">Details</button></td></tr>';
-    if(vaultDetail===id){
+    if(vaultDetailId===id){
       html+='<tr><td colspan="5"><div class="result">'+[
         'verdict   : <span class="v '+v+'">'+v+'</span>',
         'cause     : '+esc(it.plain_text_reason||'—'),
@@ -1162,7 +1319,7 @@ function renderVault(){
   });
   tb.innerHTML=html;
   $('vMsg').textContent='';}
-function vaultDetail(id){vaultDetail=(vaultDetail===id?null:id);renderVault();}
+function vaultDetail(id){vaultDetailId=(vaultDetailId===id?null:id);renderVault();}
 async function restore(id){
   const r=await jpost('/api/vault/restore',{id});
   alert(r.ok?('restored: '+r.detail):('failed: '+(r.error||'')));
@@ -1203,6 +1360,67 @@ async function scanProcs(){
     esc((r.findings||[]).join('; ')||'—')+'</td></tr>').join('')||
     '<tr><td colspan="5" class="muted">no processes readable</td></tr>';}
 
+/* ---------- windows security sync ---------- */
+let WSC_EXCL=[];
+async function loadWsc(){
+  const s=await jget('/api/wsc/status');
+  $('wscLine').textContent=s.status_line||'—';
+  const coex=String(s.mode||'').startsWith('coexistence');
+  $('wscModeC').classList.toggle('on',coex);
+  $('wscModeP').classList.toggle('on',!coex);
+  $('wscNote').textContent=s.mode_note?String(s.mode_note):'';
+  const d=s.defender||{};
+  let line='Defender: ';
+  if(!d.available)line+='unavailable'+(d.error?' · '+d.error:'');
+  else{
+    line+=(d.realtime_protection===true?'🟢 real-time on':d.realtime_protection===false?'🔴 real-time off':'real-time n/a');
+    if(d.tamper_protection!==null&&d.tamper_protection!==undefined)line+=d.tamper_protection?' · tamper protected':' · tamper off';
+    if(d.engine_version)line+=' · engine '+d.engine_version;
+    if(d.signature_version)line+=' · sig '+d.signature_version;
+    if(d.error)line+=' · '+d.error;
+  }
+  line+=s.amsi_ok?' · 🟢 AMSI provider ready':' · AMSI: n/a';
+  if(s.simulated)line='🟡 simulated (non-Windows) — '+line;
+  $('wscDetail').textContent=line;
+  const avs=(s.av_products||[]).map(p=>{
+    const hex='0x'+((p.product_state>>>0).toString(16));
+    const on=(p.product_state&0x1000)!==0,defs=(p.product_state&1)===0;
+    let txt=hex+' · '+(on?'running':'disabled')+' · '+(defs?'definitions current':'definitions out of date');
+    if(p.display_name==='Z-Ray AV')txt+=' · Z-Ray provider active';
+    return '<div class="row" style="padding:3px 0">🛡️ <b>'+esc(p.display_name)+'</b><span class="sp"></span><span class="mono sub">'+esc(txt)+'</span></div>';
+  }).join('');
+  $('wscAvs').innerHTML=avs||'<span class="sub">no antivirus products reported</span>';
+  WSC_EXCL=(s.exclusions||[]).map(e=>e.path);
+  $('wscExcl').innerHTML=WSC_EXCL.length?WSC_EXCL.map((p,i)=>{
+    const e=(s.exclusions||[])[i];
+    const when=e.synced_at?new Date(e.synced_at*1000).toLocaleString():'';
+    let badge;
+    if(e.applied)badge='<span style="color:var(--ok)">🟢 in Defender</span>';
+    else if(e.error)badge='<span style="color:var(--bad)">🔴 '+esc(e.error)+'</span>';
+    else badge='<span style="color:var(--warn)">🟡 recorded'+(s.simulated?' (simulated)':'')+'</span>';
+    return '<div class="row" style="padding:3px 0"><span class="mono" style="flex:1;word-break:break-all">'+esc(p)+'</span><span class="sub">'+esc(e.source)+' · '+esc(when)+'</span>'+badge+' <button class="mini" onclick="wscRemove('+i+')">remove</button></div>';
+  }).join(''):'<span class="sub">no files synced yet — Allow/Trust a card, restore from the vault, or add a path above</span>';
+}
+async function setWscMode(m){
+  const r=await jpost('/api/wsc/mode',{mode:m});
+  if(r&&r.error)alert(r.error);
+  loadWsc();
+}
+async function wscExclude(){
+  const input=$('wscPath');const path=(input.value||'').trim();
+  if(!path)return;
+  const r=await jpost('/api/wsc/exclude',{path:path});
+  if(r&&r.ok)input.value='';
+  alert(r?(r.detail||r.error||'done'):'sync failed');
+  loadWsc();
+}
+async function wscRemove(i){
+  const p=WSC_EXCL[i];if(!p)return;
+  const r=await jpost('/api/wsc/exclude',{path:p,remove:true});
+  if(r&&r.error)alert(r.error);
+  loadWsc();
+}
+
 /* ---------- updater & rules ---------- */
 async function loadUpdate(){
   const c=await jget('/api/update');
@@ -1240,7 +1458,7 @@ async function loadSentry(){
   s.events.forEach(e=>{
     const b=SE_BADGE[e.explanation.badge]||SE_BADGE.other;
     const when=new Date(e.timestamp_ms).toLocaleTimeString();
-    const kv=esc(e.key_path)+(e.value_name?('\'+esc(e.value_name)):'');
+    const kv=esc(e.key_path)+(e.value_name?('\\'+esc(e.value_name)):'');
     const ch=esc(e.old_data||'∅')+' → '+esc(e.new_data||'∅');
     const rev=e.reverted?'<span class="sub">reverted'+(e.auto_blocked?' · auto-blocked':'')+'</span>':
       '<button class="mini ghost" onclick="sentryRevert('+e.id+')">↩ Revert</button>';
