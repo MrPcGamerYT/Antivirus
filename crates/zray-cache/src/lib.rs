@@ -434,7 +434,8 @@ mod tests {
         // (same PID), and a shared cache.json made save/load race on Windows.
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("zray-cache-test-{}-{}", std::process::id(), n));
+        let dir =
+            std::env::temp_dir().join(format!("zray-cache-test-{}-{}", std::process::id(), n));
         let _ = fs::create_dir_all(&dir);
         let disk = dir.join("cache.json");
         let _ = fs::remove_file(&disk);
