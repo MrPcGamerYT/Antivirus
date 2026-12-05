@@ -823,7 +823,6 @@ mod win {
                 0,
                 0,
                 0,
-                0,
                 GetModuleHandleW(std::ptr::null()),
                 std::ptr::null_mut(),
             );
