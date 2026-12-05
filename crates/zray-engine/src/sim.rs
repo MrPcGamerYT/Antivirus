@@ -77,8 +77,8 @@ pub fn minimal_pe64(markers: &[&str]) -> Vec<u8> {
     put_u64(&mut pe, oh + 96, 0x1000); // SizeOfHeapCommit
     put_u32(&mut pe, oh + 104, 0); // LoaderFlags
     put_u32(&mut pe, oh + 108, 16); // NumberOfRvaAndSizes
-    // 16 data directories at oh+112 .. oh+240 are already zero (no imports,
-    // no Authenticode certificate table — intentionally unsigned).
+                                    // 16 data directories at oh+112 .. oh+240 are already zero (no imports,
+                                    // no Authenticode certificate table — intentionally unsigned).
 
     // --- .text section header (0x188) ------------------------------------
     let sh = oh + 0xF0; // 0x188
@@ -286,7 +286,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn zip_bundle_has_mixed_entry_verdicts() {
         use crate::report::ThreatVerdict;
@@ -295,9 +294,17 @@ mod tests {
         assert_eq!(report.verdict, ThreatVerdict::MaliciousThreat);
         let arc = report.archive_metadata.expect("archive metadata");
         assert_eq!(arc.entries.len(), 2);
-        let patcher = arc.entries.iter().find(|e| e.name.ends_with("patcher.bat")).unwrap();
+        let patcher = arc
+            .entries
+            .iter()
+            .find(|e| e.name.ends_with("patcher.bat"))
+            .unwrap();
         assert_eq!(patcher.verdict, ThreatVerdict::NoticeUnlicensedApp);
-        let updater = arc.entries.iter().find(|e| e.name.ends_with("updater.exe")).unwrap();
+        let updater = arc
+            .entries
+            .iter()
+            .find(|e| e.name.ends_with("updater.exe"))
+            .unwrap();
         assert_eq!(updater.verdict, ThreatVerdict::MaliciousThreat);
         assert!(report.exact_cause_summary.contains("updater.exe"));
     }
@@ -322,7 +329,10 @@ mod tests {
         assert!(report.exact_cause_summary.contains("shortcut"));
         let labels = report.detected_behaviors.join(" | ");
         assert!(labels.contains("Right-to-Left Override"), "got: {labels}");
-        assert!(labels.contains(".lnk") || labels.contains("Shortcut"), "got: {labels}");
+        assert!(
+            labels.contains(".lnk") || labels.contains("Shortcut"),
+            "got: {labels}"
+        );
     }
 
     #[test]
@@ -332,7 +342,9 @@ mod tests {
         let report = crate::scan_bytes(Some(PathBuf::from("update.ps1")), &payload);
         assert_eq!(report.verdict, ThreatVerdict::MaliciousThreat);
         assert!(
-            report.exact_cause_summary.contains("discord.com/api/webhooks"),
+            report
+                .exact_cause_summary
+                .contains("discord.com/api/webhooks"),
             "cause must print the webhook indicator: {}",
             report.exact_cause_summary
         );

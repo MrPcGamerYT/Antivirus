@@ -19,7 +19,11 @@ fn main() {
     }
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
-    let ico = manifest_dir.join("..").join("..").join("assets").join("zray.ico");
+    let ico = manifest_dir
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("zray.ico");
     if !ico.is_file() {
         println!("cargo:warning=assets/zray.ico missing — skipping version resource");
         return;
@@ -141,12 +145,19 @@ fn find_rc_exe() -> Option<PathBuf> {
     if let Some(p) = find_on_path("rc") {
         return Some(p);
     }
-    let pf86 = env::var("ProgramFiles(x86)").or_else(|_| env::var("ProgramFiles")).ok();
+    let pf86 = env::var("ProgramFiles(x86)")
+        .or_else(|_| env::var("ProgramFiles"))
+        .ok();
     let pf = env::var("ProgramFiles").ok();
     let mut roots: Vec<PathBuf> = Vec::new();
     for base in pf86.into_iter().chain(pf) {
         roots.push(PathBuf::from(&base).join("Microsoft Visual Studio"));
-        roots.push(PathBuf::from(&base).join("Windows Kits").join("10").join("bin"));
+        roots.push(
+            PathBuf::from(&base)
+                .join("Windows Kits")
+                .join("10")
+                .join("bin"),
+        );
     }
     for root in roots {
         if let Some(found) = search_rc(&root, 0) {

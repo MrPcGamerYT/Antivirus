@@ -484,8 +484,7 @@ impl ScanJob {
                     }
                     ThreatVerdict::Clean | ThreatVerdict::CleanOpenSource => g.clean_found += 1,
                 }
-                if p.verdict != ThreatVerdict::Clean
-                    && p.verdict != ThreatVerdict::CleanOpenSource
+                if p.verdict != ThreatVerdict::Clean && p.verdict != ThreatVerdict::CleanOpenSource
                 {
                     if g.findings.len() < MAX_FINDINGS {
                         g.findings.push(format!(
@@ -560,8 +559,11 @@ impl ScanJob {
                 let mut g = self.lock();
                 g.percent = 30.0 + 30.0 * (i + 1) as f64 / total as f64;
             }
-            stages.push(format!("persistence: {} entr{} audited", items.len(),
-                if items.len() == 1 { "y" } else { "ies" }));
+            stages.push(format!(
+                "persistence: {} entr{} audited",
+                items.len(),
+                if items.len() == 1 { "y" } else { "ies" }
+            ));
         }
 
         // --- Stage 3: high-risk drop zones (archives inside included) -----
@@ -571,7 +573,12 @@ impl ScanJob {
             let zones = drop_zone_roots();
             let mut files: Vec<PathBuf> = Vec::new();
             for zone in zones.iter().filter(|z| z.exists()) {
-                files.extend(index_files(zone, self, "drop-zone indexing", DROPZONE_FILE_LIMIT));
+                files.extend(index_files(
+                    zone,
+                    self,
+                    "drop-zone indexing",
+                    DROPZONE_FILE_LIMIT,
+                ));
                 if self.cancel.load(Ordering::Relaxed) {
                     break;
                 }
@@ -782,7 +789,10 @@ fn unix_persistence() -> Vec<PersistItem> {
                 let p = e.path();
                 if p.extension().and_then(|x| x.to_str()) == Some("desktop") {
                     items.push(PersistItem {
-                        source: format!("autostart {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                        source: format!(
+                            "autostart {}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        ),
                         path: Some(p),
                         command: None,
                     });
@@ -797,7 +807,10 @@ fn unix_persistence() -> Vec<PersistItem> {
                 let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
                 if matches!(ext, "service" | "timer" | "socket") {
                     items.push(PersistItem {
-                        source: format!("systemd {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                        source: format!(
+                            "systemd {}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        ),
                         path: Some(p),
                         command: None,
                     });
@@ -863,12 +876,12 @@ fn windows_persistence() -> Vec<PersistItem> {
     }
     // Startup folders.
     for base in [
-        std::env::var_os("APPDATA").map(PathBuf::from).map(|p| {
-            p.join("Microsoft/Windows/Start Menu/Programs/Startup")
-        }),
-        std::env::var_os("PROGRAMDATA").map(PathBuf::from).map(|p| {
-            p.join("Microsoft/Windows/Start Menu/Programs/Startup")
-        }),
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("Microsoft/Windows/Start Menu/Programs/Startup")),
+        std::env::var_os("PROGRAMDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("Microsoft/Windows/Start Menu/Programs/Startup")),
     ]
     .into_iter()
     .flatten()
@@ -1072,9 +1085,7 @@ pub fn http_local_get(port: u16, path: &str) -> Option<String> {
     stream
         .set_read_timeout(Some(Duration::from_millis(750)))
         .ok()?;
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut out = String::new();
     let _ = stream.read_to_string(&mut out);
@@ -1083,14 +1094,14 @@ pub fn http_local_get(port: u16, path: &str) -> Option<String> {
 
 /// Ensure the dashboard is running, then open the deep X-Ray view for `path`.
 pub fn open_deep_view(path: &Path, port: u16) {
-    let up = || {
-        http_local_get(port, "/api/status")
-            .is_some_and(|r| r.starts_with("HTTP/1.1 200"))
-    };
+    let up = || http_local_get(port, "/api/status").is_some_and(|r| r.starts_with("HTTP/1.1 200"));
     if !up() {
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
-            cmd.arg("gui").arg("--no-open").arg("--port").arg(port.to_string());
+            cmd.arg("gui")
+                .arg("--no-open")
+                .arg("--port")
+                .arg(port.to_string());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -1183,7 +1194,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&zone);
         let outcome = job.lock().outcome.clone().expect("outcome");
         assert_eq!(outcome.mode, "smart");
-        assert!(outcome.json["stages"].as_array().is_some_and(|s| s.len() == 3));
+        assert!(outcome.json["stages"]
+            .as_array()
+            .is_some_and(|s| s.len() == 3));
         assert!(!job.snapshot().running);
     }
 
@@ -1198,7 +1211,11 @@ mod tests {
         job.run_all(dir.clone());
         let outcome = job.lock().outcome.clone().expect("outcome");
         assert_eq!(outcome.mode, "all");
-        assert!(outcome.files_scanned >= 2, "scanned {}", outcome.files_scanned);
+        assert!(
+            outcome.files_scanned >= 2,
+            "scanned {}",
+            outcome.files_scanned
+        );
         assert_eq!(outcome.exit_code, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

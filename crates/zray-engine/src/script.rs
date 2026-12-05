@@ -196,9 +196,7 @@ fn collapse_string_concat(input: &str, count: &mut usize) -> String {
                             let mut chained = false;
                             if nx < chars.len() && (chars[nx] == '+' || chars[nx] == '&') {
                                 let mut m2 = nx + 1;
-                                while m2 < chars.len()
-                                    && (chars[m2] == ' ' || chars[m2] == '\t')
-                                {
+                                while m2 < chars.len() && (chars[m2] == ' ' || chars[m2] == '\t') {
                                     m2 += 1;
                                 }
                                 if m2 < chars.len() && chars[m2] == quote {
@@ -244,13 +242,13 @@ fn extract_base64_candidates(text: &str) -> Vec<String> {
                 // Must look like Base64 (mix of upper/lower/digits or padding, or preceded by -enc/FromBase64)
                 let prefix_start = start.saturating_sub(40);
                 let prefix = text[prefix_start..start].to_ascii_lowercase();
-                let explicit_b64 = prefix.contains("-e")
-                    || prefix.contains("base64")
-                    || prefix.contains("atob");
+                let explicit_b64 =
+                    prefix.contains("-e") || prefix.contains("base64") || prefix.contains("atob");
                 let has_upper = token.bytes().any(|b| b.is_ascii_uppercase());
                 let has_lower = token.bytes().any(|b| b.is_ascii_lowercase());
-                let has_digit_or_pad =
-                    token.bytes().any(|b| b.is_ascii_digit() || b == b'=' || b == b'+');
+                let has_digit_or_pad = token
+                    .bytes()
+                    .any(|b| b.is_ascii_digit() || b == b'=' || b == b'+');
                 if explicit_b64 || (len >= 32 && has_upper && has_lower && has_digit_or_pad) {
                     if !candidates.iter().any(|c| c == token) {
                         candidates.push(token.to_string());
@@ -276,12 +274,7 @@ fn decode_powershell_or_utf8_b64(token: &str) -> Option<String> {
 
     // Check UTF-16LE (PowerShell -EncodedCommand standard: alternating ASCII + 0x00 bytes)
     if raw.len() % 2 == 0 {
-        let zero_odd_bytes = raw
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .filter(|&&b| b == 0)
-            .count();
+        let zero_odd_bytes = raw.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
         if zero_odd_bytes * 3 >= (raw.len() / 2) * 2 {
             let u16s: Vec<u16> = raw
                 .chunks_exact(2)

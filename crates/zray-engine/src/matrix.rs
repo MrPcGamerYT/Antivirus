@@ -8,7 +8,9 @@
 //!   2/3 file that *also* carries Profile 4 behavior (trojanized cracks) —
 //!   escalate to `MaliciousThreat`.
 
-use crate::report::{BehavioralProfile, MalwareCategory, PeMetadata, ScriptMetadata, ThreatVerdict};
+use crate::report::{
+    BehavioralProfile, MalwareCategory, PeMetadata, ScriptMetadata, ThreatVerdict,
+};
 use crate::signatures::{behavior_label, Behavior};
 use std::collections::BTreeSet;
 
@@ -114,8 +116,7 @@ impl<'a> EvalInput<'a> {
         let stealer_core = has(Behavior::DiscordTokenExfil)
             || has(Behavior::CryptoWalletTheft)
             || has(Behavior::LsassMemoryDump)
-            || (has(Behavior::BrowserLoginDataAccess)
-                && has(Behavior::DpapiCredentialDecrypt));
+            || (has(Behavior::BrowserLoginDataAccess) && has(Behavior::DpapiCredentialDecrypt));
         f.stealer = stealer_core && self.network_present();
 
         // Phase 2 — Discord/Telegram webhook exfiltration trap: an embedded
@@ -139,7 +140,8 @@ impl<'a> EvalInput<'a> {
 
         // --- Profile 4b: ransomware ---------------------------------------
         // Shadow-copy destruction + mass encryption or ransom notes (2-of-3).
-        let shadow_kill = has(Behavior::VssadminDeleteShadows) || has(Behavior::WmicShadowcopyDelete);
+        let shadow_kill =
+            has(Behavior::VssadminDeleteShadows) || has(Behavior::WmicShadowcopyDelete);
         let encrypt = has(Behavior::FileEncryptionApi);
         let note = has(Behavior::RansomNoteDropping);
         f.ransomware = (shadow_kill && (encrypt || note)) || (encrypt && note);
@@ -160,11 +162,7 @@ impl<'a> EvalInput<'a> {
             || has(Behavior::C2BackdoorSocket)
             || keylog_weaponized;
         let amsi_weaponized = has(Behavior::AmsiBypassPatching)
-            && (other_rat
-                || !self
-                    .pe
-                    .map(|p| p.authenticode_signed)
-                    .unwrap_or(false));
+            && (other_rat || !self.pe.map(|p| p.authenticode_signed).unwrap_or(false));
         f.rat = other_rat || amsi_weaponized;
 
         // --- Profile 4d: cryptominer --------------------------------------
@@ -235,8 +233,9 @@ fn build_summary(flags: &ProfileFlags, input: &EvalInput<'_>) -> (ThreatVerdict,
                         mechanics.push("hollows system processes (NtUnmapViewOfSection)");
                     }
                     if has(Behavior::RemoteThreadInjection) {
-                        mechanics
-                            .push("injects code into explorer.exe/svchost.exe (CreateRemoteThread)");
+                        mechanics.push(
+                            "injects code into explorer.exe/svchost.exe (CreateRemoteThread)",
+                        );
                     }
                     if has(Behavior::Keylogging) {
                         mechanics.push("captures every keystroke (SetWindowsHookEx)");

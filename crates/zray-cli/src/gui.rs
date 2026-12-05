@@ -200,9 +200,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Request> {
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
@@ -234,14 +232,16 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
     // ---- API routes ------------------------------------------------------
     if req.path.starts_with("/api/") {
         if req.method == "POST" && !req.origin_allowed() {
-            respond_json(&mut stream, "403 Forbidden", &json!({"error": "origin rejected"}));
+            respond_json(
+                &mut stream,
+                "403 Forbidden",
+                &json!({"error": "origin rejected"}),
+            );
             return Ok(());
         }
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/api/status") => {
-                let vault_count = zray_vault::list_quarantined()
-                    .map(|v| v.len())
-                    .unwrap_or(0);
+                let vault_count = zray_vault::list_quarantined().map(|v| v.len()).unwrap_or(0);
                 let last = state.last_scan.lock().map(|g| g.clone()).unwrap_or(None);
                 let status = json!({
                     "version": env!("CARGO_PKG_VERSION"),
@@ -256,15 +256,19 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 respond_json(&mut stream, "200 OK", &status);
             }
             ("POST", "/api/scan") => {
-                let parsed: Value = serde_json::from_slice(&req.body)
-                    .unwrap_or_else(|_| json!({"path": ""}));
+                let parsed: Value =
+                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({"path": ""}));
                 let path = parsed
                     .get("path")
                     .and_then(|p| p.as_str())
                     .unwrap_or("")
                     .to_string();
                 if path.trim().is_empty() {
-                    respond_json(&mut stream, "400 Bad Request", &json!({"error": "missing path"}));
+                    respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({"error": "missing path"}),
+                    );
                     return Ok(());
                 }
                 let report = zray_cache::scan_with_cache(std::path::Path::new(&path));
@@ -318,11 +322,15 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
             ("POST", "/api/vault/restore")
             | ("POST", "/api/vault/whitelist")
             | ("POST", "/api/vault/shred") => {
-                let parsed: Value = serde_json::from_slice(&req.body)
-                    .unwrap_or_else(|_| json!({"id": ""}));
+                let parsed: Value =
+                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({"id": ""}));
                 let id = parsed.get("id").and_then(|i| i.as_str()).unwrap_or("");
                 if id.is_empty() {
-                    respond_json(&mut stream, "400 Bad Request", &json!({"error": "missing id"}));
+                    respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({"error": "missing id"}),
+                    );
                     return Ok(());
                 }
                 let result = if req.path.ends_with("restore") {
@@ -366,33 +374,29 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                         scanned_files: r.scanned_files,
                     })
                     .collect();
-                let value = serde_json::to_value(&rows)
-                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                let value =
+                    serde_json::to_value(&rows).unwrap_or_else(|e| json!({"error": e.to_string()}));
                 respond_json(&mut stream, "200 OK", &value);
             }
 
             ("POST", "/api/scan/smart") => match crate::scanmode::start_smart() {
-                Ok(job) => respond_json(
-                    &mut stream,
-                    "200 OK",
-                    &json!({"ok": true, "id": job.id()}),
-                ),
+                Ok(job) => {
+                    respond_json(&mut stream, "200 OK", &json!({"ok": true, "id": job.id()}))
+                }
                 Err(e) => respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e})),
             },
             ("POST", "/api/scan/all") => {
-                let parsed: Value = serde_json::from_slice(&req.body)
-                    .unwrap_or_else(|_| json!({"root": "/"}));
+                let parsed: Value =
+                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({"root": "/"}));
                 let root = parsed
                     .get("root")
                     .and_then(|r| r.as_str())
                     .unwrap_or("/")
                     .to_string();
                 match crate::scanmode::start_all(std::path::PathBuf::from(root)) {
-                    Ok(job) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({"ok": true, "id": job.id()}),
-                    ),
+                    Ok(job) => {
+                        respond_json(&mut stream, "200 OK", &json!({"ok": true, "id": job.id()}))
+                    }
                     Err(e) => {
                         respond_json(&mut stream, "200 OK", &json!({"ok": false, "error": e}))
                     }
@@ -400,8 +404,8 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
             }
             ("GET", "/api/scan/progress") => match crate::scanmode::progress() {
                 Some(p) => {
-                    let value = serde_json::to_value(p)
-                        .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                    let value =
+                        serde_json::to_value(p).unwrap_or_else(|e| json!({"error": e.to_string()}));
                     respond_json(&mut stream, "200 OK", &value);
                 }
                 None => respond_json(&mut stream, "200 OK", &json!({"running": false})),
@@ -413,8 +417,8 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
             ),
             ("GET", "/api/update") => {
                 let check = crate::updater::check();
-                let value = serde_json::to_value(check)
-                    .unwrap_or_else(|e| json!({"error": e.to_string()}));
+                let value =
+                    serde_json::to_value(check).unwrap_or_else(|e| json!({"error": e.to_string()}));
                 respond_json(&mut stream, "200 OK", &value);
             }
             ("POST", "/api/update") => {
@@ -452,7 +456,11 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     ),
                 }
             }
-            _ => respond_json(&mut stream, "404 Not Found", &json!({"error": "unknown api"})),
+            _ => respond_json(
+                &mut stream,
+                "404 Not Found",
+                &json!({"error": "unknown api"}),
+            ),
         }
         return Ok(());
     }
@@ -479,7 +487,12 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
 
     // ---- Dashboard page --------------------------------------------------
     if req.method == "GET" && (route == "/" || route == "/index.html") {
-        respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes());
+        respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            PAGE.as_bytes(),
+        );
         return Ok(());
     }
     respond(&mut stream, "404 Not Found", "text/plain", b"not found");
