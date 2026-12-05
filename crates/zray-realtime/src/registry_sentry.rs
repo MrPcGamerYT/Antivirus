@@ -907,10 +907,17 @@ pub fn simulate_optimizer_tweaks() -> Result<Value, String> {
         .iter()
         .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
         .collect();
+    // Summary must reflect the FINAL session state (events + files recorded).
+    let summary = snapshot()
+        .sessions
+        .iter()
+        .find(|s| s.id == session.id)
+        .map(|s| s.summary_line())
+        .unwrap_or_else(|| session.summary_line());
     Ok(json!({
         "ok": true,
         "session": session.id,
-        "summary": session.summary_line(),
+        "summary": summary,
         "events": snap_events,
     }))
 }

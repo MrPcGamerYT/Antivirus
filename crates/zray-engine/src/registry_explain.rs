@@ -354,14 +354,20 @@ fn is_license_key(key: &str, val: &str) -> bool {
 /// Extract the program name from a Run-key data string
 /// (`"C:\\Path\\app.exe" --flag` → `app.exe`), falling back to the value name.
 fn startup_program_name(data: &str, value_name: &str) -> String {
-    // First whitespace token, then strip surrounding quotes:
-    //   "C:\Path\app.exe" --flag  →  C:\Path\app.exe  →  app.exe
-    let token = data
-        .trim()
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches('"');
+    // Quoted paths may contain spaces — take everything between the quotes:
+    //   "C:\Program Files\app.exe" --flag  →  C:\Program Files\app.exe
+    // Unquoted data: first whitespace token.
+    let trimmed = data.trim();
+    let token = if trimmed.starts_with('"') {
+        trimmed
+            .trim_start_matches('"')
+            .split('"')
+            .next()
+            .unwrap_or("")
+            .trim()
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
     if token.is_empty() {
         return value_name.to_string();
     }
@@ -470,6 +476,20 @@ mod tests {
             "Added program 'evil.exe' to start automatically on Windows boot."
         );
         assert_eq!(e.badge, RegistryBadge::Startup);
+    }
+
+    #[test]
+    fn startup_quoted_path_with_spaces_extracts_full_program_name() {
+        let e = explain_registry_write(
+            r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+            "PC Tweak Pro",
+            r#""C:\Program Files\PC Tweak Pro\pctweak.exe" --minimized"#,
+        );
+        assert_eq!(e.action, RegistryAction::StartupPersistence);
+        assert_eq!(
+            e.summary,
+            "Added program 'pctweak.exe' to start automatically on Windows boot."
+        );
     }
 
     #[test]
