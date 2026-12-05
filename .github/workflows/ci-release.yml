@@ -79,7 +79,7 @@ jobs:
         run: |
           cargo check --workspace --all-targets 2>&1 | tee /tmp/win-check.out || {
             { echo '```'; echo 'windows cargo check output (tail):'; tail -n 150 /tmp/win-check.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            sed 's/\x1b\[[0-9;]*m//g' /tmp/win-check.out | grep -E '^(error|warning)' | head -60 | while IFS= read -r l; do echo "::error::$l"; done
+            sed 's/\x1b\[[0-9;]*m//g' /tmp/win-check.out | grep -aE '^(error(\[[^]]+\])?:|warning:|  --> )' | head -120 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1
           }
 

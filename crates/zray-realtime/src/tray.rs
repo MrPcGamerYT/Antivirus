@@ -475,7 +475,7 @@ mod win {
     static CURRENT_ICON: AtomicIsize = AtomicIsize::new(0);
     static CONTROL: Mutex<Option<Arc<PulseControl>>> = Mutex::new(None);
     static CLASS_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static LAST_FRAME: Mutex<std::time::Instant> = Mutex::new(std::time::Instant::now());
+    static LAST_FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
     fn control() -> Option<Arc<PulseControl>> {
         CONTROL.lock().ok().and_then(|g| g.clone())
@@ -648,8 +648,12 @@ mod win {
                     let period = state.tick_ms();
                     if period > 0 {
                         let mut last = LAST_FRAME.lock().unwrap_or_else(|e| e.into_inner());
-                        if last.elapsed().as_millis() as u64 >= period {
-                            *last = std::time::Instant::now();
+                        let elapsed_due = match *last {
+                            Some(t) => t.elapsed().as_millis() as u64 >= period,
+                            None => true,
+                        };
+                        if elapsed_due {
+                            *last = Some(std::time::Instant::now());
                             let frame = (ctrl_frame() + 1) % state.frame_count().max(1);
                             set_frame(frame);
                             refresh_icon(state, frame, &ctrl);

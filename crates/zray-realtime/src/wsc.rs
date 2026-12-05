@@ -254,7 +254,7 @@ mod windows_impl {
         COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Wmi::{
-        IWbemClassObject, IWbemEnumerator, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+        IEnumWbemClassObject, IWbemClassObject, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
         WBEM_FLAG_RETURN_IMMEDIATELY,
     };
 
@@ -297,7 +297,7 @@ mod windows_impl {
             )
             .map_err(|e| WscError::Com(format!("ConnectServer: {e}")))?;
 
-        let enumerator: IWbemEnumerator = services
+        let enumerator: IEnumWbemClassObject = services
             .ExecQuery(
                 &BSTR::from("WQL"),
                 &BSTR::from("SELECT * FROM AntiVirusProduct"),
