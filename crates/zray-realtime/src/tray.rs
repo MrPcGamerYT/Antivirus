@@ -667,7 +667,7 @@ mod win {
                     0
                 }
                 0x0002 /*WM_DESTROY*/ => {
-                    unsafe {
+                    {
                         let icon = CURRENT_ICON.swap(0, Ordering::Relaxed);
                         if icon != 0 {
                             let mut d = make_data(hwnd, icon, "");

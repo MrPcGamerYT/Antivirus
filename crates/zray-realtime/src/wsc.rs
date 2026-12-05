@@ -389,7 +389,8 @@ mod windows_impl {
     }
 
     unsafe fn read_string(obj: &IWbemClassObject, field: &str) -> Option<String> {
-        let value = obj.Get(&BSTR::from(field), 0).ok()?;
+        let mut value = windows::core::VARIANT::default();
+        obj.Get(&BSTR::from(field), 0, &mut value, None, None).ok()?;
         // VARIANT → Display works for VT_BSTR / VT_UI4 alike.
         let s = value.to_string();
         if s.is_empty() || s == "(null)" {
