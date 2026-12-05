@@ -16,6 +16,20 @@ mod native_chromium;
 mod scanmode;
 mod updater;
 
+/// Test-only gate serializing every test that reads or mutates the
+/// process-global `TMPDIR` (macOS `std::env::temp_dir()` reads it). Without
+/// it, one test's zone cleanup can delete another test's freshly written
+/// temp files mid-flight (seen as a flaky `path.is_file()` on macOS CI).
+#[cfg(test)]
+pub(crate) mod temp_gate {
+    use std::sync::{Mutex, MutexGuard};
+
+    pub fn lock() -> MutexGuard<'static, ()> {
+        static GATE: Mutex<()> = Mutex::new(());
+        GATE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
