@@ -96,6 +96,18 @@ jobs:
           # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
           cp target/release/zray.exe dist/zray-windows-x64.exe
 
+      - name: Portable-runtime gate (must not need VCRUNTIME140.dll)
+        shell: bash
+        run: |
+          # The shipped exe must be free of dynamic VC++ runtime imports so it
+          # runs on machines without the VC++ Redistributable (.cargo/config.toml
+          # pins +crt-static for this target; this gate keeps it that way).
+          if grep -aqi 'vcruntime140' dist/zray-windows-x64.exe || grep -aqi 'msvcp140' dist/zray-windows-x64.exe; then
+            echo "::error::zray-windows-x64.exe still imports VCRUNTIME140/MSVCP140 — crt-static is not applied"
+            exit 1
+          fi
+          echo "OK: zray-windows-x64.exe has no dynamic VC++ runtime imports"
+
       - name: Build versioned installer (NSIS)
         shell: bash
         run: |

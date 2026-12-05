@@ -1,0 +1,6 @@
+# Ship fully self-contained Windows binaries: statically link the MSVC CRT so
+# zray.exe runs on machines without the VC++ Redistributable installed
+# (otherwise the loader fails with "VCRUNTIME140.dll was not found").
+# Target-scoped — Linux/macOS builds are unaffected.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
