@@ -120,14 +120,15 @@ jobs:
         shell: bash
         run: |
           CHOCO=$(command -v choco || echo "/c/ProgramData/chocolatey/bin/choco.exe")
-          "$CHOCO" install nsis -y --no-progress
-          MAKENSIS=$( (find "/c/Program Files/NSIS" "/c/ProgramData/chocolatey/lib/nsis" -name makensis.exe 2>/dev/null || true) | head -1)
+          RC=0
+          "$CHOCO" install nsis -y --no-progress > /tmp/choco.out 2>&1 || RC=$?
+          MAKENSIS=$( (find "/c/Program Files" "/c/Program Files (x86)" "/c/ProgramData/chocolatey" -iname makensis.exe 2>/dev/null || true) | head -1)
           if [ -z "$MAKENSIS" ]; then
-            echo "::error::makensis.exe not found after choco install"
-            (find /c/Program\ Files /c/ProgramData/chocolatey -iname 'makensis*' 2>/dev/null || true) | head -20
+            TAIL=$(tail -c 1200 /tmp/choco.out | tr '\n' '~')
+            echo "::error::NSIS diag: choco_rc=$RC choco_tail=$TAIL"
             exit 1
           fi
-          echo "using $MAKENSIS"
+          echo "using $MAKENSIS (choco_rc=$RC)"
           "$MAKENSIS" installer/zray-installer.nsi
           mkdir -p dist
           cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
