@@ -14,8 +14,8 @@ Shape: the Z is playbook.png's exact angular silhouette (traced polygon).
 Renders a curved gothic shield (quadratic-bezier outline SDF), neon
 cyan→azure rim with exp() falloff glow, metallic bevel, obsidian vertical
 gradient with Z-Pulse radar rings, razor-sharp chrome→cyan "Z" monogram
-with drop-shadow + outer glow, and the piercing horizontal Z-Ray laser
-with radial lens flare — at 16x (4x4) supersampling for every frame.
+with drop-shadow + outer glow — at 16x (4x4) supersampling for every
+frame. The shield outline is a symmetric, tangent-continuous cubic chain.
 
 Outputs:
   assets/zray.png                     512x512 RGBA (master)
@@ -43,22 +43,9 @@ Z_WHITE = np.array([255, 255, 255], np.float32) / 255.0
 Z_MID = np.array([180, 225, 255], np.float32) / 255.0  # #B4E1FF icy
 Z_LOW = np.array([0, 101, 250], np.float32) / 255.0    # #0065FA electric
 BEAM_CORE = np.array([207, 233, 255], np.float32) / 255.0  # #CFE9FF
-BEAM_EDGE = np.array([0, 101, 250], np.float32) / 255.0    # #0065FA
 # Reference render size — all px constants below are tuned at 512 and
 # rescaled by S = n/512 so every frame looks identical at any size.
 REF = 512.0
-
-# Curved gothic shield outline — quadratic beziers in 0..1 (y down),
-# traversed clockwise from the top-left corner (closed loop).
-OUTLINE = [
-    ((0.170, 0.120), (0.500, 0.050), (0.830, 0.120)),  # crowned top
-    ((0.830, 0.120), (0.930, 0.265), (0.880, 0.445)),  # right shoulder
-    ((0.880, 0.445), (0.845, 0.665), (0.660, 0.820)),  # right sweep
-    ((0.660, 0.820), (0.575, 0.930), (0.500, 0.965)),  # right bottom arc → tip
-    ((0.500, 0.965), (0.425, 0.930), (0.340, 0.820)),  # left bottom arc
-    ((0.340, 0.820), (0.155, 0.665), (0.120, 0.445)),  # left sweep
-    ((0.120, 0.445), (0.070, 0.265), (0.170, 0.120)),  # left shoulder
-]
 
 # Z monogram: exact angular silhouette traced from Z-LAG-OS playbook.png
 # (25-vertex polygon, IoU 0.969 vs the source mask), unit coordinates.
@@ -94,21 +81,75 @@ Z_POLY = np.array(
 )
 
 
-def bezier_pts(A, C, B, k=72):
+# Perfect gothic shield — symmetric cubic chain, tangent-continuous (G1)
+# everywhere except the intentional sharp tip; the left half is an exact
+# mirror of the right. (x, y, tangent_x, tangent_y) per node, apex → tip.
+SHIELD_NODES = [
+    (0.500, 0.078, 1.00, 0.00),   # apex — mirror-smooth (horizontal)
+    (0.830, 0.120, 0.94, 0.34),   # top shoulder (was a ~43° kink)
+    (0.892, 0.340, 0.05, 1.00),   # widest point — vertical tangent
+    (0.760, 0.660, -0.62, 0.79),  # lower sweep
+    (0.575, 0.905, -0.66, 0.75),  # bottom belly
+    (0.500, 0.965, -0.55, 0.84),  # tip (sharp point)
+]
+
+
+def cubic_pts(P0, C1, C2, P3, k=64):
     t = np.linspace(0.0, 1.0, k + 1, dtype=np.float32)
     mt = 1.0 - t
-    x = mt * mt * A[0] + 2 * mt * t * C[0] + t * t * B[0]
-    y = mt * mt * A[1] + 2 * mt * t * C[1] + t * t * B[1]
+    x = (mt ** 3) * P0[0] + 3 * (mt ** 2) * t * C1[0] + \
+        3 * mt * (t ** 2) * C2[0] + (t ** 3) * P3[0]
+    y = (mt ** 3) * P0[1] + 3 * (mt ** 2) * t * C1[1] + \
+        3 * mt * (t ** 2) * C2[1] + (t ** 3) * P3[1]
     return np.stack([x, y], axis=1)
 
 
+def _chain_controls(nodes, k=0.40):
+    """Cubic segments (P0, C1, C2, P3) along a node chain."""
+    segs = []
+    for i in range(len(nodes) - 1):
+        px, py, tx, ty = nodes[i]
+        qx, qy, ux, uy = nodes[i + 1]
+        L = float(np.hypot(qx - px, qy - py))
+        h = k * L
+        segs.append(((px, py),
+                     (px + tx * h, py + ty * h),
+                     (qx - ux * h, qy - uy * h),
+                     (qx, qy)))
+    return segs
+
+
+def _shield_chains():
+    """Right-half segments (apex→tip) and mirrored left-half segments."""
+    right = _chain_controls(SHIELD_NODES)
+    left_nodes = [(1.0 - x, y, -tx, ty) for (x, y, tx, ty) in SHIELD_NODES]
+    left = _chain_controls(left_nodes)
+    return right, left
+
+
 def outline_polygon():
-    polys = [bezier_pts(*e) for e in OUTLINE]
-    poly = np.concatenate(polys, axis=0)
-    # drop duplicate joints
+    right, left = _shield_chains()
+    parts = [cubic_pts(*s) for s in right]
+    # return up the left side: reverse each mirrored segment
+    parts += [cubic_pts(q, c2, c1, p) for (p, c1, c2, q) in reversed(left)]
+    poly = np.concatenate(parts, axis=0)
     keep = np.ones(len(poly), bool)
     keep[1:] = np.any(np.abs(np.diff(poly, axis=0)) > 1e-6, axis=1)
     return poly[keep]
+
+
+def shield_path_d(scale=512.0, nd=1):
+    """Same geometry as outline_polygon(), as an SVG path (for the twin)."""
+    def f(pt):
+        return f"{pt[0] * scale:.{nd}f},{pt[1] * scale:.{nd}f}"
+    right, left = _shield_chains()
+    d = [f"M {f(right[0][0])}"]
+    for (p, c1, c2, q) in right:
+        d.append(f"C {f(c1)} {f(c2)} {f(q)}")
+    for (p, c1, c2, q) in reversed(left):
+        d.append(f"C {f(c2)} {f(c1)} {f(p)}")
+    d.append("Z")
+    return " ".join(d)
 
 
 def seg_distance(X, Y, a, b):
@@ -166,7 +207,7 @@ def over(dst_rgb, dst_a, src_rgb, src_a):
 
 
 def screen(dst_rgb, src_rgb, amt):
-    """Screen blend for emissive layers (laser, glow)."""
+    """Screen blend for emissive layers (glow)."""
     s = np.clip(src_rgb * amt[..., None], 0.0, 1.0)
     return 1.0 - (1.0 - dst_rgb) * (1.0 - s)
 
@@ -249,26 +290,6 @@ def render(n):
                   lerp(Z_MID, Z_LOW, (tz - 0.5) * 2.0)).astype(np.float32)
     z_mask = smoothstep(aaw, -aaw, dz)
     rgb, alpha = over(rgb, alpha, zc, z_mask)
-
-    # ---- piercing horizontal Z-Ray laser at y = 0.5 ---------------------
-    dy = (Y - 0.50) * n
-    corebeam = np.exp(-(dy / (2.0 * S)) ** 2)
-    halo = np.exp(-(dy / (9.0 * S)) ** 2) * 0.30
-    tx = np.abs(X - 0.5) * 2.0
-    # power-4 envelope: intense through the shield, zero in the background
-    env = np.exp(-((X - 0.5) / 0.30) ** 4)
-    bcol = lerp(BEAM_CORE, BEAM_EDGE, np.clip((tx - 0.30) / 0.45, 0.0, 1.0))
-    bamt = np.clip((corebeam + halo) * env * 0.95, 0.0, 1.0)
-    rgb = screen(rgb, bcol, bamt)
-    alpha = np.maximum(alpha, np.clip(bamt * 1.2, 0.0, 1.0))
-
-    # radial center lens flare
-    rcx = np.sqrt((X - 0.50) ** 2 + (Y - 0.50) ** 2)  # unit
-    flare = (np.exp(-rcx * 25.6) * 0.75 +          # wide warm halo
-             np.exp(-(rcx * n / (7.0 * S)) ** 2))   # hot core (7px @512)
-    flare = np.clip(flare, 0.0, 1.0)
-    rgb = screen(rgb, np.array([1.0, 1.0, 1.0], np.float32), flare)
-    alpha = np.maximum(alpha, flare)
 
     # ---- 16x box downsample to the output resolution --------------------
     rgb = rgb.reshape(n, SS, n, SS, 3).mean(axis=(1, 3))
