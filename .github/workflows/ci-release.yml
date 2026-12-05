@@ -148,7 +148,7 @@ jobs:
         run: |
           cargo test --workspace 2>&1 | tee /tmp/mac-test.out || {
             { echo '```'; echo 'macos cargo test output (tail):'; tail -n 200 /tmp/mac-test.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/mac-test.out | grep -aE '(^test .* FAILED|panicked at|error\[|failures:)' | sort -u | head -40 | tr '\n' '~')
+            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/mac-test.out | grep -aE -A1 '(^test .* FAILED|panicked at|error\[|failures:)' | sort -u | head -60 | tr '\n' '~')
             echo "::error::MACOS-TEST-FAILURES: $COMBINED"
             exit 1
           }
