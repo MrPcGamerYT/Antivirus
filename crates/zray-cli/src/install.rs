@@ -66,6 +66,7 @@ fn target_dir(_elevated_hint: bool) -> Result<(PathBuf, bool), String> {
     Ok((bin, true))
 }
 
+#[cfg(not(windows))]
 fn dirs_home() -> PathBuf {
     std::env::var("HOME")
         .map(PathBuf::from)
