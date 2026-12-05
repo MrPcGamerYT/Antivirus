@@ -36,6 +36,7 @@ pub enum CardKind {
     Unlicensed,
     Optimizer,
     Clean,
+    Installer,
 }
 
 impl CardKind {
@@ -46,6 +47,7 @@ impl CardKind {
             CardKind::Unlicensed => "#F5A623", // Amber Gold
             CardKind::Optimizer => "#00D8FF",  // Electric Cyan
             CardKind::Clean => "#10B981",      // Emerald
+            CardKind::Installer => "#A78BFA",  // Violet (installer lifecycle)
         }
     }
 
@@ -55,6 +57,7 @@ impl CardKind {
             CardKind::Unlicensed => "🔍 Z-RAY: UNLICENSED APP / LICENSE BYPASS",
             CardKind::Optimizer => "⚙️ Z-RAY: SYSTEM / REGISTRY OPTIMIZER",
             CardKind::Clean => "🛡️ Z-RAY VERIFIED CLEAN",
+            CardKind::Installer => "📦 Z-RAY: INSTALLER ACTIVITY DETECTED",
         }
     }
 
@@ -62,6 +65,7 @@ impl CardKind {
     pub fn hold_ms(self) -> u64 {
         match self {
             CardKind::Threat => 15_000,
+            CardKind::Installer => 20_000,
             _ => 8_000,
         }
     }
@@ -84,6 +88,12 @@ pub enum CardAction {
     TrustOptimizer,
     /// Open the full Z-Ray dashboard.
     OpenFull,
+    /// Installer lifecycle: keep the changes and whitelist the installer.
+    AllowInstall,
+    /// Installer lifecycle: restore every registry value this session wrote.
+    UndoInstallerChanges,
+    /// Installer lifecycle: revert everything and terminate the installer.
+    AbortInstaller,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +177,7 @@ impl CardSpec {
                 },
             ],
             CardKind::Clean => Vec::new(),
+            CardKind::Installer => installer_buttons(),
         };
         let header = if kind == CardKind::Clean {
             format!(
@@ -186,6 +197,42 @@ impl CardSpec {
             buttons,
             hold_ms: kind.hold_ms(),
             context: context.to_string(),
+        }
+    }
+}
+
+/// The three installer lifecycle actions with spec-mandated labels.
+fn installer_buttons() -> Vec<CardButton> {
+    vec![
+        CardButton {
+            label: "✅ Allow & Whitelist",
+            action: CardAction::AllowInstall,
+        },
+        CardButton {
+            label: "↩️ Undo All Registry Changes",
+            action: CardAction::UndoInstallerChanges,
+        },
+        CardButton {
+            label: "🗄️ Quarantine / Abort Installer",
+            action: CardAction::AbortInstaller,
+        },
+    ]
+}
+
+impl CardSpec {
+    /// Installer lifecycle card: Allow & Whitelist / Undo All Registry
+    /// Changes / Quarantine & Abort, with the Installation Activity Summary
+    /// as the cause line.
+    pub fn for_installer(session: &crate::registry_sentry::InstallerSession) -> Self {
+        CardSpec {
+            kind: CardKind::Installer,
+            header: CardKind::Installer.header().to_string(),
+            path: session.process_path.clone(),
+            cause: session.summary_line(),
+            micros: None,
+            buttons: installer_buttons(),
+            hold_ms: CardKind::Installer.hold_ms(),
+            context: session.id.to_string(),
         }
     }
 }

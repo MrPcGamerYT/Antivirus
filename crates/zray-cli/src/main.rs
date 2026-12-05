@@ -523,6 +523,10 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
     );
     println!("{}", c.dim("press Ctrl+C to stop"));
 
+    // Live installer & registry sentry (Windows: real key diff + installer
+    // detection; elsewhere: simulated feeds via `zray gui`).
+    zray_realtime::registry_sentry::start_platform_watch();
+
     static SHUTDOWN: AtomicBool = AtomicBool::new(false);
     #[cfg(unix)]
     extern "C" fn on_sigint(_sig: libc::c_int) {
@@ -579,7 +583,14 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                 println!("{} {message}", color_h.dim("[skip]"));
             }
         }
-        zray_realtime::ShieldEvent::FileSystem { .. } => {}
+        zray_realtime::ShieldEvent::FileSystem { path, kind } => {
+            // Installer lifecycle: attribute created files to the active
+            // registry-sentry session (no-op when no installer is running).
+            if kind == "created" {
+                let _ =
+                    zray_realtime::registry_sentry::note_file_created(&path.display().to_string());
+            }
+        }
     }) {
         Ok(h) => h,
         Err(e) => {
@@ -631,6 +642,37 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                 }
                 CardAction::OpenFull => {
                     println!("{} opening Z-Ray dashboard…", color.cyan("[hud]"));
+                }
+                CardAction::AllowInstall => {
+                    let detail =
+                        action.context.parse::<u64>().ok().and_then(|id| {
+                            zray_realtime::registry_sentry::allow_installer(id).ok()
+                        });
+                    match detail {
+                        Some(d) => println!("{} {d}", color.green("[hud]")),
+                        None => println!("{} allow failed", color.red("[hud]")),
+                    }
+                }
+                CardAction::UndoInstallerChanges => {
+                    let detail = action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::undo_session(id).ok());
+                    match detail {
+                        Some(d) => println!("{} {d}", color.cyan("[hud]")),
+                        None => println!("{} undo failed", color.red("[hud]")),
+                    }
+                }
+                CardAction::AbortInstaller => {
+                    let detail =
+                        action.context.parse::<u64>().ok().and_then(|id| {
+                            zray_realtime::registry_sentry::abort_installer(id).ok()
+                        });
+                    match detail {
+                        Some(d) => println!("{} {d}", color.red("[hud]")),
+                        None => println!("{} abort failed", color.red("[hud]")),
+                    }
                 }
             }
         }

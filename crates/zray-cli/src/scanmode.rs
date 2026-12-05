@@ -1036,6 +1036,30 @@ pub fn apply_actions(actions: &[PendingAction], report: &ScanReport, path: &Path
                 Ok(()) => println!("  shredded — file overwritten and removed"),
                 Err(e) => eprintln!("  shred failed: {e}"),
             },
+            custom_notify::CardAction::AllowInstall => {
+                if let Ok(id) = a.context.parse::<u64>() {
+                    match zray_realtime::registry_sentry::allow_installer(id) {
+                        Ok(d) => println!("  {d}"),
+                        Err(e) => eprintln!("  allow failed: {e}"),
+                    }
+                }
+            }
+            custom_notify::CardAction::UndoInstallerChanges => {
+                if let Ok(id) = a.context.parse::<u64>() {
+                    match zray_realtime::registry_sentry::undo_session(id) {
+                        Ok(d) => println!("  {d}"),
+                        Err(e) => eprintln!("  undo failed: {e}"),
+                    }
+                }
+            }
+            custom_notify::CardAction::AbortInstaller => {
+                if let Ok(id) = a.context.parse::<u64>() {
+                    match zray_realtime::registry_sentry::abort_installer(id) {
+                        Ok(d) => println!("  {d}"),
+                        Err(e) => eprintln!("  abort failed: {e}"),
+                    }
+                }
+            }
             custom_notify::CardAction::Quarantined | custom_notify::CardAction::OpenFull => {}
         }
     }

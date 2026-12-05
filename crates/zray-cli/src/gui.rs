@@ -42,6 +42,49 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
         open_default_browser_inner(&url);
     }
 
+    // Live installer & registry sentry (Windows: real key diff + installer
+    // detection; elsewhere: the 🔔 Simulate button drives the same pipeline).
+    zray_realtime::registry_sentry::start_platform_watch();
+
+    // Drain Cyber-HUD button presses so installer cards work under `zray gui`
+    // (shield / smart-scan drain their own loops in their processes).
+    let _ = std::thread::Builder::new()
+        .name("zray-hud-drain".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(250));
+            for action in zray_realtime::custom_notify::take_pending_actions() {
+                use zray_realtime::custom_notify::CardAction;
+                let detail = match action.action {
+                    CardAction::AllowInstall => action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::allow_installer(id).ok()),
+                    CardAction::UndoInstallerChanges => action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::undo_session(id).ok()),
+                    CardAction::AbortInstaller => action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::abort_installer(id).ok()),
+                    CardAction::OpenFull => None,
+                    other => {
+                        println!(
+                            "[hud] {other:?} (context: {}) — file actions need `zray shield`",
+                            action.context
+                        );
+                        None
+                    }
+                };
+                if let Some(d) = detail {
+                    println!("[hud] {d}");
+                }
+            }
+        });
+
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let state = Arc::clone(&state);
@@ -353,6 +396,41 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     ),
                 }
             }
+            ("GET", "/api/sentry") => {
+                let snap = zray_realtime::registry_sentry::snapshot();
+                let value = serde_json::to_value(&snap)
+                    .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                respond_json(&mut stream, "200 OK", &value);
+            }
+            ("POST", "/api/sentry/revert") => {
+                let parsed: Value =
+                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({ "id": 0 }));
+                match parsed.get("id").and_then(|i| i.as_u64()) {
+                    None => respond_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &json!({ "error": "missing id" }),
+                    ),
+                    Some(id) => match zray_realtime::registry_sentry::revert(id) {
+                        Ok(detail) => respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({ "ok": true, "detail": detail }),
+                        ),
+                        Err(e) => {
+                            respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                        }
+                    },
+                }
+            }
+            ("POST", "/api/sentry/simulate") => {
+                match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
+                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
+                }
+            }
             ("POST", "/api/processes") => {
                 #[derive(serde::Serialize)]
                 struct Row {
@@ -628,6 +706,7 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
     <button data-p="smart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 5 13.5h6L10.5 22 19 10.5h-6z"/></svg>Smart Scan</button>
     <button data-p="all"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3c2.8 2.6 2.8 15.4 0 18M12 3c-2.8 2.6-2.8 15.4 0 18"/></svg>All Scan</button>
     <button data-p="vault"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5V6M12 18v-2.5M8.5 12H6M18 12h-2.5"/></svg>Quarantine Vault</button>
+    <button data-p="sentry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Installer &amp; Registry Sentry</button>
     <button data-p="procs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 2.5v4M14 2.5v4M10 17.5v4M14 17.5v4M2.5 10h4M2.5 14h4M17.5 10h4M17.5 14h4"/></svg>Process Inspector</button>
     <button data-p="update"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 20h15"/></svg>Updater &amp; Rules</button>
   </nav>
@@ -769,6 +848,25 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
   </div>
 </section>
 
+<!-- ======================= INSTALLER & REGISTRY SENTRY ======================= -->
+<section class="panel" id="p-sentry">
+  <h2>📦 Installer &amp; Registry Sentry</h2>
+  <div class="sub">Live chronological registry translation stream — every write classified
+    (🟢 startup · 🟡 license patch · 🔵 optimizer tweak · 🔴 hostile hijack) with one-click
+    revert, plus installer lifecycle sessions with Installation Activity Summaries.</div>
+  <div class="card">
+    <div class="row" style="margin-top:0">
+      <button onclick="sentrySimulate()">🔔 Simulate Optimizer Registry Tweaks</button>
+      <span class="sub" id="seMsg" style="margin:0"></span>
+    </div>
+    <div class="sub" id="seSummary" style="margin-top:8px"></div>
+    <table id="seTable" style="margin-top:10px"><thead><tr>
+      <th>When</th><th>Badge</th><th>Process</th><th>Key / value</th><th>Change</th>
+      <th>Translation</th><th></th></tr></thead>
+      <tbody><tr><td colspan="7" class="muted">no registry activity yet — press simulate</td></tr></tbody></table>
+  </div>
+</section>
+
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -786,6 +884,7 @@ document.getElementById('nav').addEventListener('click',e=>{
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('on'));
   $('p-'+b.dataset.p).classList.add('on');
   if(b.dataset.p==='vault')loadVault();
+  if(b.dataset.p==='sentry')loadSentry();
   if(b.dataset.p==='update')loadUpdate();
 });
 
@@ -807,7 +906,7 @@ async function refresh(){
   if(pr&&pr.running){renderProgress(pr);
     setPulse(pr.mode==='smart'?'scan':'scan','Z-Pulse: scanning '+pr.mode+' — '+Math.round(pr.percent)+'%');}
   $('sVault').textContent=(await jget('/api/vault')).length;
-  loadVault();}
+  loadVault();loadSentry();}
 
 /* ---------- single-path scan + drag&drop ---------- */
 function renderReport(r){
@@ -974,6 +1073,48 @@ async function upd(action){
       (r.error?('note: '+r.error):'up to date ✓');}
   else{$('uMsg').textContent=r.ok?('\u2705 '+r.message):('failed: '+r.error);
     if(r.ok)loadUpdate();}}
+/* ---------- installer & registry sentry ---------- */
+const SE_BADGE={startup:['🟢','startup'],license:['🟡','license'],
+  optimizer:['🔵','optimizer'],hostile:['🔴','hostile'],other:['⚪','other']};
+async function loadSentry(){
+  const s=await jget('/api/sentry');
+  if(!s||!Array.isArray(s.events))return;
+  const tb=$('seTable').querySelector('tbody');
+  const sum=$('seSummary');
+  if(s.sessions&&s.sessions.length){
+    const a=s.sessions[0];
+    sum.innerHTML='🧰 session #'+a.id+' · '+esc(a.process_path)+
+      ' <span class="sub">(pid '+a.pid+')</span> — '+
+      (a.event_ids?a.event_ids.length:0)+' registry change(s), '+
+      (a.files?a.files.length:0)+' file(s) · state: '+esc(a.state);
+  } else sum.textContent='';
+  if(!s.events.length){
+    tb.innerHTML='<tr><td colspan="7" class="muted">no registry activity yet — press simulate</td></tr>';return;}
+  let html='';
+  s.events.forEach(e=>{
+    const b=SE_BADGE[e.explanation.badge]||SE_BADGE.other;
+    const when=new Date(e.timestamp_ms).toLocaleTimeString();
+    const kv=esc(e.key_path)+(e.value_name?('\'+esc(e.value_name)):'');
+    const ch=esc(e.old_data||'∅')+' → '+esc(e.new_data||'∅');
+    const rev=e.reverted?'<span class="sub">reverted'+(e.auto_blocked?' · auto-blocked':'')+'</span>':
+      '<button class="mini ghost" onclick="sentryRevert('+e.id+')">↩ Revert</button>';
+    html+='<tr><td>'+when+'</td><td>'+b[0]+' <span class="sub">'+b[1]+'</span></td>'+
+      '<td>'+esc(e.process_path)+(e.pid?' <span class="sub">pid '+e.pid+'</span>':'')+'</td>'+
+      '<td style="word-break:break-all">'+kv+'</td><td>'+ch+'</td>'+
+      '<td>'+esc(e.explanation.summary)+'</td><td>'+rev+'</td></tr>';
+  });
+  tb.innerHTML=html;
+  $('seMsg').textContent='';}
+async function sentryRevert(id){
+  const r=await jpost('/api/sentry/revert',{id});
+  $('seMsg').textContent=r.ok?('✓ '+r.detail):('revert failed: '+(r.error||''));
+  loadSentry();}
+async function sentrySimulate(){
+  $('seMsg').textContent='simulating…';
+  const r=await jpost('/api/sentry/simulate');
+  $('seMsg').textContent=r.ok?('✓ '+r.summary):('simulate failed: '+(r.error||''));
+  loadSentry();}
+
 /* ---------- deep X-Ray link (?file=) ---------- */
 (function(){
   const f=new URLSearchParams(location.search).get('file');

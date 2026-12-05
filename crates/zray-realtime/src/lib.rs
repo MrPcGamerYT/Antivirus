@@ -11,6 +11,7 @@
 
 pub mod custom_notify;
 pub mod process;
+pub mod registry_sentry;
 pub mod tray;
 pub mod wsc;
 
