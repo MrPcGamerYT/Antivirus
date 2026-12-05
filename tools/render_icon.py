@@ -4,6 +4,8 @@ Produces assets/zray.png (512 master), assets/zray.ico (256 PNG frame +
 AA BMP 64/48/32/16 frames) and crates/zray-cli/assets/zray-256.png via box
 downsampling. Dev-only tool: needs numpy; the shipped binary never runs it.
 Usage:  python3 tools/render_icon.py
+
+Palette: electric-blue (playbook.png) — #0055FF/#5AB0FF neon, #B4E1FF→#0065FA Z.
 """
 #!/usr/bin/env python3
 """Z-Ray official icon — SDF + smoothstep anti-aliased shader renderer.
@@ -30,15 +32,17 @@ SS = 4  # 4x4 supersampling => 16x samples per output pixel
 
 # Palette
 # Palettes are NORMALIZED 0..1 (screen()/blend math assumes unit colors).
-NEON_A = np.array([0, 245, 212], np.float32) / 255.0   # #00F5D4
-NEON_B = np.array([0, 191, 249], np.float32) / 255.0   # #00BBF9
-OBS_TOP = np.array([20, 30, 51], np.float32) / 255.0   # #141E33
-OBS_BOT = np.array([6, 9, 19], np.float32) / 255.0     # #060913
+# Electric-blue look sampled from Z-LAG-OS playbook.png: icy-white
+# speculars, #0065FA electric-blue mass, deep navy field, blue halo.
+NEON_A = np.array([0, 85, 255], np.float32) / 255.0    # #0055FF electric
+NEON_B = np.array([90, 176, 255], np.float32) / 255.0  # #5AB0FF icy azure
+OBS_TOP = np.array([10, 18, 48], np.float32) / 255.0   # #0A1230
+OBS_BOT = np.array([2, 4, 15], np.float32) / 255.0     # #02040F
 Z_WHITE = np.array([255, 255, 255], np.float32) / 255.0
-Z_MID = np.array([100, 255, 218], np.float32) / 255.0  # #64FFDA
-Z_LOW = np.array([0, 191, 249], np.float32) / 255.0    # #00BBF9
-BEAM_CYAN = np.array([159, 247, 255], np.float32) / 255.0
-BEAM_CRIMSON = np.array([255, 59, 92], np.float32) / 255.0
+Z_MID = np.array([180, 225, 255], np.float32) / 255.0  # #B4E1FF icy
+Z_LOW = np.array([0, 101, 250], np.float32) / 255.0    # #0065FA electric
+BEAM_CORE = np.array([207, 233, 255], np.float32) / 255.0  # #CFE9FF
+BEAM_EDGE = np.array([0, 101, 250], np.float32) / 255.0    # #0065FA
 # Reference render size — all px constants below are tuned at 512 and
 # rescaled by S = n/512 so every frame looks identical at any size.
 REF = 512.0
@@ -196,7 +200,7 @@ def render(n):
     top_left = np.clip(-(ngx * 0.60 + ngy * 0.80), 0.0, 1.0)
     bevel = np.exp(-((d + 7.0 * S) / (7.0 * S)) ** 2) * top_left * (d < 0)
     inner_border = np.exp(-((d + 3.4 * S) / (2.1 * S)) ** 2) * (d < 0)
-    core = core + BEAM_CYAN * (spec * 0.16 + bevel * 0.38 +
+    core = core + BEAM_CORE * (spec * 0.16 + bevel * 0.38 +
                                inner_border * 0.55)[..., None]
 
     rgb, alpha = over(rgb, alpha, core, inside.astype(np.float32))
@@ -233,7 +237,7 @@ def render(n):
     tx = np.abs(X - 0.5) * 2.0
     # power-4 envelope: intense through the shield, zero in the background
     env = np.exp(-((X - 0.5) / 0.30) ** 4)
-    bcol = lerp(BEAM_CYAN, BEAM_CRIMSON, np.clip((tx - 0.30) / 0.45, 0.0, 1.0))
+    bcol = lerp(BEAM_CORE, BEAM_EDGE, np.clip((tx - 0.30) / 0.45, 0.0, 1.0))
     bamt = np.clip((corebeam + halo) * env * 0.95, 0.0, 1.0)
     rgb = screen(rgb, bcol, bamt)
     alpha = np.maximum(alpha, np.clip(bamt * 1.2, 0.0, 1.0))

@@ -80,9 +80,9 @@ and opens the dashboard deep X-Ray view for that file.
    runtime with **zero restart** (`zray update --reload-rules`).
 
 ### Official icon & version resource
-`assets/zray.svg` (animated Z-Pulse radar + laser sweep) and
-`assets/zray.ico` (16/32/48/64/256 RGBA) — obsidian hexagonal shield,
-neon cyan-emerald border, radar rings, stylized Z. `build.rs` embeds the
+`assets/zray.svg` and `assets/zray.ico` (16/32/48/64/256 RGBA) — gothic
+obsidian shield with an electric-blue neon rim (#0055FF → #5AB0FF),
+Z-Pulse radar rings, icy-to-electric chrome Z, and the Z-Ray laser. `build.rs` embeds the
 icon + `VERSIONINFO` ("Z-Ray Antivirus & Z-Pulse Shield by Team Z-Lag")
 into `zray.exe` on Windows; the NSIS setup carries the same icon and
 version keys.
