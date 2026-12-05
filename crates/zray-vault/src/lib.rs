@@ -245,7 +245,7 @@ fn terminate_locking_processes(target: &Path) {
 
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Foundation::{CloseHandle, FALSE};
         use windows::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
             TH32CS_SNAPPROCESS,
@@ -278,7 +278,7 @@ fn terminate_locking_processes(target: &Path) {
                             let ok = windows::Win32::System::Threading::QueryFullProcessImageNameW(
                                 handle,
                                 windows::Win32::System::Threading::PROCESS_NAME_WIN32,
-                                &mut buf,
+                                windows::core::PWSTR(buf.as_mut_ptr()),
                                 &mut size,
                             );
                             let full = if ok.is_ok() {

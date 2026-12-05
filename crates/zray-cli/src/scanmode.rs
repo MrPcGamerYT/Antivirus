@@ -777,6 +777,7 @@ pub fn parse_cron_command(line: &str) -> Option<String> {
     None
 }
 
+#[cfg(not(windows))]
 fn unix_persistence() -> Vec<PersistItem> {
     let mut items = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);

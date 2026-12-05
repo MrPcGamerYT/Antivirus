@@ -232,6 +232,14 @@ pub fn rank(v: ThreatVerdict) -> u8 {
 mod tests {
     use super::*;
 
+    /// The custom-rules store is process-global; tests that install rules
+    /// must not run concurrently or they clobber each other's state
+    /// (flaked on the Windows CI runner's parallel test threads).
+    fn rules_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     const GOOD_JSON: &str = r#"{
         "version": 1,
         "indicators": [
@@ -254,6 +262,7 @@ mod tests {
 
     #[test]
     fn parses_valid_rules() {
+        let _lock = rules_test_lock();
         let n = load_json(GOOD_JSON).expect("valid rules");
         assert_eq!(n, 2);
         let (ind, hashes, path) = summary();
@@ -284,6 +293,7 @@ mod tests {
 
     #[test]
     fn indicator_hit_raises_verdict_end_to_end() {
+        let _lock = rules_test_lock();
         load_json(GOOD_JSON).expect("load");
         let payload = b"hello ZRAY_TEST_COMMUNITY_C2_XYZ world";
         let report = crate::scan_bytes(None, payload);
@@ -306,6 +316,7 @@ mod tests {
 
     #[test]
     fn hash_hit_matches_case_insensitively() {
+        let _lock = rules_test_lock();
         let payload = b"ordinary bytes for hashing";
         let hex = blake3::hash(payload).to_hex().to_string();
         let json = format!(
@@ -322,6 +333,7 @@ mod tests {
 
     #[test]
     fn rules_never_lower_a_verdict() {
+        let _lock = rules_test_lock();
         // EICAR is already MaliciousThreat; a Clean rule cannot downgrade it.
         let eicar = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
         let hex = blake3::hash(eicar).to_hex().to_string();

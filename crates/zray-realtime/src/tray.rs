@@ -322,7 +322,7 @@ mod win {
         style: u32,
         wnd_proc: usize,
         cb_cls_extra: i32,
-        cbWnd_extra: i32,
+        cb_wnd_extra: i32,
         h_instance: isize,
         h_icon: isize,
         h_cursor: isize,
@@ -369,9 +369,7 @@ mod win {
             param: *mut c_void,
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
         fn SetTimer(hwnd: isize, id: usize, ms: u32, proc: usize) -> usize;
-        fn KillTimer(hwnd: isize, id: usize) -> i32;
         fn GetMessageW(msg: *mut MsgW, hwnd: isize, min: u32, max: u32) -> i32;
         fn TranslateMessage(msg: *const MsgW) -> i32;
         fn DispatchMessageW(msg: *const MsgW) -> isize;
@@ -434,7 +432,6 @@ mod win {
         fn Polygon(hdc: isize, pts: *const PointW, count: i32) -> i32;
         fn MoveToEx(hdc: isize, x: i32, y: i32, prev: *mut PointW) -> i32;
         fn LineTo(hdc: isize, x: i32, y: i32) -> i32;
-        fn GetStockObject(obj: i32) -> isize;
     }
 
     #[link(name = "shell32")]
@@ -458,7 +455,6 @@ mod win {
     const MF_STRING: u32 = 0x0000;
     const MF_SEPARATOR: u32 = 0x0800;
     const IDC_ARROW: *const u16 = 32512 as *const u16;
-    const NULL_BRUSH: i32 = 5;
 
     const fn rgb(r: u8, g: u8, b: u8) -> u32 {
         r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
@@ -469,14 +465,13 @@ mod win {
     }
 
     use std::sync::atomic::AtomicIsize;
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
     static CURRENT_ICON: AtomicIsize = AtomicIsize::new(0);
     static CONTROL: Mutex<Option<Arc<PulseControl>>> = Mutex::new(None);
     static CLASS_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static LAST_FRAME: Mutex<std::time::Instant> = Mutex::new(std::time::Instant::now());
+    static LAST_FRAME: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
     fn control() -> Option<Arc<PulseControl>> {
         CONTROL.lock().ok().and_then(|g| g.clone())
@@ -649,8 +644,12 @@ mod win {
                     let period = state.tick_ms();
                     if period > 0 {
                         let mut last = LAST_FRAME.lock().unwrap_or_else(|e| e.into_inner());
-                        if last.elapsed().as_millis() as u64 >= period {
-                            *last = std::time::Instant::now();
+                        let elapsed_due = match *last {
+                            Some(t) => t.elapsed().as_millis() as u64 >= period,
+                            None => true,
+                        };
+                        if elapsed_due {
+                            *last = Some(std::time::Instant::now());
                             let frame = (ctrl_frame() + 1) % state.frame_count().max(1);
                             set_frame(frame);
                             refresh_icon(state, frame, &ctrl);
@@ -664,7 +663,7 @@ mod win {
                     0
                 }
                 0x0002 /*WM_DESTROY*/ => {
-                    unsafe {
+                    {
                         let icon = CURRENT_ICON.swap(0, Ordering::Relaxed);
                         if icon != 0 {
                             let mut d = make_data(hwnd, icon, "");
@@ -792,7 +791,7 @@ mod win {
                     style: 0,
                     wnd_proc: host_proc as usize,
                     cb_cls_extra: 0,
-                    cbWnd_extra: 0,
+                    cb_wnd_extra: 0,
                     h_instance: GetModuleHandleW(std::ptr::null()),
                     h_icon: 0,
                     h_cursor: LoadCursorW(0, IDC_ARROW),
@@ -813,7 +812,6 @@ mod win {
                 0,
                 name.as_ptr(),
                 wide("Z-Ray Pulse").as_ptr(),
-                0,
                 0,
                 0,
                 0,

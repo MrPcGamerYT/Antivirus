@@ -21,9 +21,6 @@ use zray_engine::report::ThreatVerdict;
 
 /// Brand strings (shared with the tray, GUI and installer).
 pub const WATERMARK: &str = "Z-RAY · BY TEAM Z-LAG";
-pub const TAGLINE: &str =
-    "Zero Lag. Zero False Positives. 100% Explainable X-Ray Security — by Team Z-Lag";
-
 #[derive(Debug, Error)]
 pub enum NotifyError {
     #[error("custom notification windows are only available on Windows")]
@@ -559,7 +556,7 @@ mod win {
         style: u32,
         wnd_proc: usize,
         cb_cls_extra: i32,
-        cbWnd_extra: i32,
+        cb_wnd_extra: i32,
         h_instance: isize,
         h_icon: isize,
         h_cursor: isize,
@@ -587,31 +584,6 @@ mod win {
         l_param: isize,
         time: u32,
         pt: PointW,
-    }
-
-    #[repr(C)]
-    struct CreateStructW {
-        lp_create_params: *mut c_void,
-        h_instance: isize,
-        h_menu: isize,
-        hwnd_parent: isize,
-        cy: i32,
-        cx: i32,
-        y: i32,
-        x: i32,
-        style: u32,
-        lpsz_name: *const u16,
-        lpsz_class: *const u16,
-        dw_ex_style: u32,
-    }
-
-    #[repr(C)]
-    struct IconInfo {
-        f_icon: i32,
-        x_hotspot: u32,
-        y_hotspot: u32,
-        hbm_mask: isize,
-        hbm_color: isize,
     }
 
     #[link(name = "user32")]
@@ -792,7 +764,7 @@ mod win {
                         && pt.x < rc.right
                         && pt.y >= rc.top
                         && pt.y < rc.bottom;
-                    let card = &mut guard[idx];
+                    let card = &mut guard[idx].1;
                     if card.hovered != inside {
                         card.hovered = inside;
                         card.anim.set_hover(inside);
@@ -835,7 +807,7 @@ mod win {
                     if id >= BUTTON_BASE {
                         let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) {
-                            let card = guard.remove(pos);
+                            let card = guard.remove(pos).1;
                             let idx = id - BUTTON_BASE;
                             if let Some(btn) = card.spec.buttons.get(idx) {
                                 record(btn.action, &card.spec.context);
@@ -850,7 +822,7 @@ mod win {
                 WM_DESTROY => {
                     let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) {
-                        let card = guard.remove(pos);
+                        let card = guard.remove(pos).1;
                         DeleteObject(card.font_title);
                         DeleteObject(card.font_body);
                         DeleteObject(card.font_small);
@@ -898,7 +870,7 @@ mod win {
                 style: 0,
                 wnd_proc: wnd_proc as usize,
                 cb_cls_extra: 0,
-                cbWnd_extra: 0,
+                cb_wnd_extra: 0,
                 h_instance: GetModuleHandleW(std::ptr::null()),
                 h_icon: 0,
                 h_cursor: LoadCursorW(0, IDC_ARROW),
