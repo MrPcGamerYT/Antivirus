@@ -132,12 +132,26 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
       - name: cargo check (verifies ALL #[cfg(target_os = "macos")] code)
+        shell: bash
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo check --workspace --all-targets
+        run: |
+          cargo check --workspace --all-targets 2>&1 | tee /tmp/mac-check.out || {
+            { echo '```'; echo 'macos cargo check output (tail):'; tail -n 150 /tmp/mac-check.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/mac-check.out | awk '/^error(\[|: )/ && $0 !~ /could not compile/ { buf=$0; if (getline nxt > 0 && nxt ~ /-->/) { gsub(/^[ \t]+/, "", nxt); buf = buf " | " nxt } print buf }' | sort -u | head -40 | tr '\n' '~')
+            echo "::error::MACOS-CHECK-ERRORS: $COMBINED"
+            exit 1
+          }
 
       - name: cargo test (workspace)
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          cargo test --workspace 2>&1 | tee /tmp/mac-test.out || {
+            { echo '```'; echo 'macos cargo test output (tail):'; tail -n 200 /tmp/mac-test.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            COMBINED=$(sed 's/\x1b\[[0-9;]*m//g' /tmp/mac-test.out | grep -aE '(^test .* FAILED|panicked at|error\[|failures:)' | sort -u | head -40 | tr '\n' '~')
+            echo "::error::MACOS-TEST-FAILURES: $COMBINED"
+            exit 1
+          }
 
       - name: Stripped LTO release build (universal-binary halves are built per-target in release-build.yml)
         run: cargo build --release --bin zray

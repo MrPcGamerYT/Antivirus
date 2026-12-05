@@ -945,7 +945,12 @@ fn remove_at(state: &Path, path: &str) -> Result<String, WscError> {
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+    // Every test using these imports is gated to non-Windows (they would
+    // spawn a real Add-MpPreference on Windows CI), so gate the imports too
+    // or `-D warnings` trips on unused names there.
+    #[cfg(not(windows))]
     use crate::custom_notify::{set_last_card, CardAction, CardSpec};
+    #[cfg(not(windows))]
     use zray_engine::report::ThreatVerdict;
 
     fn temp_state(tag: &str) -> PathBuf {
