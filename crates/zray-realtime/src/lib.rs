@@ -549,6 +549,12 @@ mod tests {
         let watch = std::env::temp_dir().join(format!("zray-shield-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&watch);
         std::fs::create_dir_all(&watch).unwrap();
+        // macOS FSEvents reports fully-resolved paths (/var -> /private/var);
+        // watch from the resolved root so event paths compare equal.
+        let watch = match watch.canonicalize() {
+            Ok(real) => real,
+            Err(_) => watch,
+        };
 
         let cfg = ShieldConfig {
             paths: vec![watch.clone()],
