@@ -18,6 +18,7 @@ pub mod inflate;
 pub mod lnk;
 pub mod matrix;
 pub mod pe;
+pub mod registry_explain;
 pub mod report;
 pub mod rules;
 pub mod script;
