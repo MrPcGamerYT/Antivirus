@@ -421,16 +421,16 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                 respond_json(&mut stream, "200 OK", &native_chromium::notify_last_json());
             }
             ("POST", "/api/notify/close") => {
-                respond_json(&mut stream, "200 OK", &native_chromium::close_notification());
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &native_chromium::close_notification(),
+                );
             }
             ("POST", "/api/notify/action") => {
-                let parsed: Value =
-                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
                 let name = parsed.get("action").and_then(|a| a.as_str()).unwrap_or("");
-                let context = parsed
-                    .get("context")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("");
+                let context = parsed.get("context").and_then(|c| c.as_str()).unwrap_or("");
                 use zray_realtime::custom_notify::CardAction;
                 let mapped = match name {
                     "Quarantine" => Some(CardAction::Quarantine),
@@ -466,27 +466,15 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
             }
             ("GET", "/api/registry/events") => {
                 let snap = zray_realtime::registry_sentry::snapshot();
-                respond_json(
-                    &mut stream,
-                    "200 OK",
-                    &json!({ "events": snap.events }),
-                );
+                respond_json(&mut stream, "200 OK", &json!({ "events": snap.events }));
             }
             ("GET", "/api/registry/sessions") => {
                 let snap = zray_realtime::registry_sentry::snapshot();
-                respond_json(
-                    &mut stream,
-                    "200 OK",
-                    &json!({ "sessions": snap.sessions }),
-                );
+                respond_json(&mut stream, "200 OK", &json!({ "sessions": snap.sessions }));
             }
             ("POST", "/api/registry/revert") | ("POST", "/api/registry/trust") => {
-                let parsed: Value =
-                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
-                let id = parsed
-                    .get("id")
-                    .and_then(|i| i.as_u64())
-                    .unwrap_or(0);
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
                 let result = if req.path.ends_with("revert") {
                     zray_realtime::registry_sentry::revert(id)
                 } else {
@@ -498,22 +486,16 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                         "200 OK",
                         &json!({ "ok": true, "detail": detail }),
                     ),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("POST", "/api/registry/allow")
             | ("POST", "/api/registry/undo")
             | ("POST", "/api/registry/abort") => {
-                let parsed: Value =
-                    serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
-                let id = parsed
-                    .get("session")
-                    .and_then(|i| i.as_u64())
-                    .unwrap_or(0);
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("session").and_then(|i| i.as_u64()).unwrap_or(0);
                 let result = if req.path.ends_with("allow") {
                     zray_realtime::registry_sentry::allow_installer(id)
                 } else if req.path.ends_with("undo") {
@@ -527,42 +509,34 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                         "200 OK",
                         &json!({ "ok": true, "detail": detail }),
                     ),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("POST", "/api/registry/simulate/optimizer") => {
                 match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
                     Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("POST", "/api/registry/simulate/installer") => {
                 match zray_realtime::registry_sentry::simulate_installer() {
                     Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("POST", "/api/registry/simulate/trojanized")
             | ("POST", "/api/registry/simulate/hijack") => {
                 match zray_realtime::registry_sentry::simulate_hijack() {
                     Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("GET", "/api/sentry") => {

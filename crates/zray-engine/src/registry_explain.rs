@@ -163,11 +163,9 @@ pub mod summaries {
     pub const GAME_MODE: &str =
         "🚀 Game Mode Priority: Allocated maximum CPU/GPU scheduling priority to games.";
     /// Memory-management cache tuning.
-    pub const RAM_CACHE: &str =
-        "🧠 RAM Cache Optimization: Tuned Windows kernel memory caching.";
+    pub const RAM_CACHE: &str = "🧠 RAM Cache Optimization: Tuned Windows kernel memory caching.";
     /// Privacy / telemetry opt-out.
-    pub const PRIVACY: &str =
-        "🔒 Privacy Tweak: Disabled background Windows diagnostic telemetry.";
+    pub const PRIVACY: &str = "🔒 Privacy Tweak: Disabled background Windows diagnostic telemetry.";
     /// Startup registration summary — `app` is the program/service name.
     pub fn startup(app: &str) -> String {
         format!("🚀 Startup Registration: Added '{app}' to launch automatically on Windows boot.")
@@ -323,8 +321,7 @@ fn optimizer_reason(key: &str, val: &str) -> Option<&'static str> {
     }
     // UI speed: Desktop values + the whole WindowMetrics subtree.
     if key.contains("windowmetrics")
-        || (is_ui_tweak_value(val)
-            && (key.contains("control panel") || key.contains("desktop")))
+        || (is_ui_tweak_value(val) && (key.contains("control panel") || key.contains("desktop")))
     {
         return Some(summaries::UI_SPEED);
     }
@@ -493,11 +490,7 @@ mod tests {
 
     #[test]
     fn windowmetrics_subtree_and_visualfx_are_ui_speed() {
-        let e = explain_registry_write(
-            r"Control Panel\Desktop\WindowMetrics",
-            "MinAnimate",
-            "0",
-        );
+        let e = explain_registry_write(r"Control Panel\Desktop\WindowMetrics", "MinAnimate", "0");
         assert_eq!(e.action, RegistryAction::SystemOptimizer);
         assert_eq!(e.summary, summaries::UI_SPEED);
         let e = explain_registry_write(r"Control Panel\Desktop", "VisualFXSetting", "2");
@@ -637,7 +630,10 @@ mod tests {
     fn kms_and_serial_keys_are_license_bypass_with_exact_summary() {
         for (key, val) in [
             (r"SOFTWARE\KMSpico", "Service"),
-            (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DigitalProductId"),
+            (
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "DigitalProductId",
+            ),
             (
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
                 "BackupProductKeyDefault",
@@ -742,5 +738,3 @@ mod tests {
         assert_eq!(e.action, RegistryAction::Unrecognized);
     }
 }
-
-

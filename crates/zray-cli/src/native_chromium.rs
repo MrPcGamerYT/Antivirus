@@ -597,7 +597,11 @@ mod win {
             return false;
         }
 
-        let token = if main { MAIN_WINDOW_TITLE } else { NOTIFY_WINDOW_TITLE };
+        let token = if main {
+            MAIN_WINDOW_TITLE
+        } else {
+            NOTIFY_WINDOW_TITLE
+        };
         let token = token.to_string();
         let _ = std::thread::Builder::new()
             .name("zray-chromium-hook".into())
@@ -622,7 +626,6 @@ mod win {
         true
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Native notification mini-window page (served at /notify-popup)

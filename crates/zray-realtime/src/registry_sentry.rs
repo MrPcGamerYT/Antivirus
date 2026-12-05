@@ -31,8 +31,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zray_engine::registry_explain::{
-    escalate_trojanized, explain_registry_write, RegistryAction, RegistryExplanation,
-    TrojanSignals,
+    escalate_trojanized, explain_registry_write, RegistryAction, RegistryExplanation, TrojanSignals,
 };
 use zray_engine::report::ThreatVerdict;
 
@@ -388,11 +387,7 @@ fn auto_signals_from_write(key_path: &str, value_name: &str, new_data: &str) -> 
 
 /// Merge fresh signals for `pid` and retro-escalate that pid's prior
 /// optimizer events (returns ids that became hostile).
-fn merge_signal_and_retro(
-    state: &mut SentryState,
-    pid: u32,
-    signals: &TrojanSignals,
-) -> Vec<u64> {
+fn merge_signal_and_retro(state: &mut SentryState, pid: u32, signals: &TrojanSignals) -> Vec<u64> {
     if !signals.any() {
         return Vec::new();
     }
@@ -1904,11 +1899,24 @@ mod tests {
         );
         assert_eq!(backdoor.explanation.badge, RegistryBadge::Startup);
         let snap = snapshot();
-        let escalated = snap.events.iter().find(|e| e.id == first.id).expect("first");
-        assert_eq!(escalated.explanation.action, RegistryAction::MaliciousThreat);
+        let escalated = snap
+            .events
+            .iter()
+            .find(|e| e.id == first.id)
+            .expect("first");
+        assert_eq!(
+            escalated.explanation.action,
+            RegistryAction::MaliciousThreat
+        );
         assert!(escalated.explanation.hostile);
-        assert!(escalated.explanation.summary.contains("TROJANIZED OPTIMIZER"));
-        assert!(escalated.explanation.summary.contains("Discord/Telegram webhook"));
+        assert!(escalated
+            .explanation
+            .summary
+            .contains("TROJANIZED OPTIMIZER"));
+        assert!(escalated
+            .explanation
+            .summary
+            .contains("Discord/Telegram webhook"));
         assert!(escalated.auto_blocked);
         assert!(escalated.reverted);
     }
