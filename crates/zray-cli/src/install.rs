@@ -117,6 +117,15 @@ pub fn install() -> Result<(), String> {
     #[cfg(not(windows))]
     unix_post_install(&dir, &installed_exe)?;
 
+    // Phase 5: register the vault + installed binary with the Windows
+    // Security exclusion bridge (simulated off-Windows).
+    for entry in zray_realtime::wsc::register_default_exclusions("install") {
+        match entry.error {
+            None => println!("  wsc sync  : {} → Defender exclusions", entry.path),
+            Some(err) => println!("  wsc sync  : {} ({err})", entry.path),
+        }
+    }
+
     println!("\nInstalled. Try: zray gui   ·   zray scan <path>   ·   zray shield");
     Ok(())
 }

@@ -7,7 +7,7 @@
 //! * [`AmsiScanner`] — Windows Antimalware Scan Interface client so scripts
 //!   handed to ZRay can be verified by AMSI as well.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -20,10 +20,12 @@ pub enum WscError {
     Amsi(String),
     #[error("WMI query returned no usable data: {0}")]
     Empty(String),
+    #[error("{0}")]
+    Other(String),
 }
 
 /// One registered antivirus product from `AntiVirusProduct`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvProduct {
     pub display_name: String,
     pub exe_path: String,
@@ -399,6 +401,719 @@ mod windows_impl {
         } else {
             Some(s)
         }
+    }
+}
+
+// ===========================================================================
+// Phase 5 — `WscSyncState`: the two-way Windows Security Sync bridge
+// (Malwarebytes-style coexistence + official Defender exclusion sync)
+// ===========================================================================
+
+use std::path::{Path, PathBuf};
+
+/// Sync bridge mode. `CoexistenceMode` is the Malwarebytes-style default:
+/// Z-Ray and Defender both run, and Z-Ray's trusted files are bridged into
+/// Defender's official exclusion list. `PrimaryStandaloneMode` requests a
+/// Defender real-time pause via `Set-MpPreference -DisableRealtimeMonitoring`
+/// (only attempted when elevated).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    CoexistenceMode,
+    PrimaryStandaloneMode,
+}
+
+impl Default for SyncMode {
+    fn default() -> Self {
+        Self::CoexistenceMode
+    }
+}
+
+/// One file path synced into the Windows Defender exclusion bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenderExclusion {
+    /// Absolute path handed to `Add-MpPreference -ExclusionPath`.
+    pub path: String,
+    /// Who triggered the sync: `trust`, `restore`, `install`, `shield`, `manual`.
+    pub source: String,
+    /// Unix seconds of the last sync attempt.
+    pub synced_at: u64,
+    /// `true` only when Windows Defender actually holds the entry.
+    pub applied: bool,
+    /// Defender-side failure (e.g. requires Administrator), if any.
+    pub error: Option<String>,
+}
+
+/// Live Defender telemetry from `Get-MpComputerStatus`. Deterministic on
+/// non-Windows platforms (the whole state is flagged `simulated` there).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenderTelemetry {
+    pub available: bool,
+    pub realtime_protection: Option<bool>,
+    pub tamper_protection: Option<bool>,
+    pub engine_version: Option<String>,
+    pub signature_version: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for DefenderTelemetry {
+    fn default() -> Self {
+        Self {
+            available: false,
+            realtime_protection: None,
+            tamper_protection: None,
+            engine_version: None,
+            signature_version: None,
+            error: None,
+        }
+    }
+}
+
+/// Persisted two-way sync state: mode, detected engines, Defender telemetry,
+/// AMSI status, and the synced exclusion list. Saved as JSON so Linux CI and
+/// non-Windows dashboards run a deterministic simulation of the bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WscSyncState {
+    pub mode: SyncMode,
+    /// Human note about the last mode switch / Defender request.
+    pub mode_note: Option<String>,
+    pub av_products: Vec<AvProduct>,
+    pub defender: DefenderTelemetry,
+    /// Z-Ray AMSI client ready (`AmsiScanner::new` probe).
+    pub amsi_ok: bool,
+    pub exclusions: Vec<DefenderExclusion>,
+    /// `true` on non-Windows: telemetry is simulated, no Defender present.
+    pub simulated: bool,
+    /// Unix seconds of the last live refresh.
+    pub last_refresh: u64,
+}
+
+impl Default for WscSyncState {
+    fn default() -> Self {
+        Self {
+            mode: SyncMode::CoexistenceMode,
+            mode_note: None,
+            av_products: Vec::new(),
+            defender: DefenderTelemetry::default(),
+            amsi_ok: false,
+            exclusions: Vec::new(),
+            simulated: !cfg!(windows),
+            last_refresh: 0,
+        }
+    }
+}
+
+impl WscSyncState {
+    /// Dashboard live line: `🟢 Synced · Coexistence Active`.
+    pub fn status_line(&self) -> String {
+        match self.mode {
+            SyncMode::CoexistenceMode => "🟢 Synced · Coexistence Active".to_string(),
+            SyncMode::PrimaryStandaloneMode => "⚡ Synced · Primary Standalone Active".to_string(),
+        }
+    }
+}
+
+/// `GET /api/wsc/status` payload: the full state plus the ready-made line.
+#[derive(Debug, Clone, Serialize)]
+pub struct WscStatusReport {
+    #[serde(flatten)]
+    pub state: WscSyncState,
+    pub status_line: String,
+}
+
+impl WscStatusReport {
+    pub fn new(state: WscSyncState) -> Self {
+        let status_line = state.status_line();
+        Self { state, status_line }
+    }
+}
+
+/// Persisted-state file: `ZRAY_WSC_STATE` → `%ProgramData%\ZRay\wsc-sync.json`
+/// → `$XDG_STATE_HOME/zray/wsc-sync.json` → `~/.local/state/zray/…` → temp.
+pub fn state_path() -> PathBuf {
+    if let Ok(p) = std::env::var("ZRAY_WSC_STATE") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(pd) = std::env::var("PROGRAMDATA") {
+            if !pd.is_empty() {
+                return PathBuf::from(pd).join("ZRay").join("wsc-sync.json");
+            }
+        }
+    }
+    if let Ok(x) = std::env::var("XDG_STATE_HOME") {
+        if !x.is_empty() {
+            return PathBuf::from(x).join("zray").join("wsc-sync.json");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("zray")
+                .join("wsc-sync.json");
+        }
+    }
+    std::env::temp_dir().join("zray-wsc-sync.json")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_at(path: &Path) -> WscSyncState {
+    let mut state = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<WscSyncState>(&text).ok())
+        .unwrap_or_default();
+    state.simulated = !cfg!(windows);
+    state
+}
+
+fn save_at(path: &Path, state: &WscSyncState) -> Result<(), WscError> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let text = serde_json::to_string_pretty(state).map_err(|e| WscError::Other(e.to_string()))?;
+    std::fs::write(path, text)
+        .map_err(|e| WscError::Other(format!("{}: {e}", path.display())))
+}
+
+// --- platform layer -------------------------------------------------------
+
+/// Deterministic simulated Defender engine/signature versions (non-Windows).
+#[cfg(not(windows))]
+const SIM_ENGINE: &str = "4.18.24010.9";
+#[cfg(not(windows))]
+const SIM_SIGNATURE: &str = "1.413.240.0";
+
+#[cfg(windows)]
+fn powershell(command: &str) -> Result<String, String> {
+    use std::process::Command;
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ])
+        .output()
+        .map_err(|e| format!("spawn powershell: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(stdout)
+    } else {
+        let msg = if stderr.is_empty() { stdout } else { stderr };
+        let brief: String = msg.chars().take(300).collect();
+        Err(format!("powershell: {brief}"))
+    }
+}
+
+#[cfg(windows)]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn apply_add_exclusion(path: &str) -> Result<(), String> {
+    powershell(&format!(
+        "Add-MpPreference -ExclusionPath {}",
+        ps_quote(path)
+    ))
+    .map(|_| ())
+}
+
+#[cfg(windows)]
+fn apply_remove_exclusion(path: &str) -> Result<(), String> {
+    powershell(&format!(
+        "Remove-MpPreference -ExclusionPath {}",
+        ps_quote(path)
+    ))
+    .map(|_| ())
+}
+
+#[cfg(windows)]
+fn apply_realtime(disable: bool) -> Result<(), String> {
+    powershell(&format!(
+        "Set-MpPreference -DisableRealtimeMonitoring ${}",
+        if disable { "true" } else { "false" }
+    ))
+    .map(|_| ())
+}
+
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    powershell(
+        "(New-Object Security.Principal.WindowsPrincipal(\
+         [Security.Principal.WindowsIdentity]::GetCurrent())).\
+         IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
+    )
+    .map(|s| s.trim().eq_ignore_ascii_case("true"))
+    .unwrap_or(false)
+}
+
+/// Live `Get-MpComputerStatus` telemetry (PowerShell, spec-named cmdlet).
+#[cfg(windows)]
+fn defender_telemetry() -> DefenderTelemetry {
+    match powershell("Get-MpComputerStatus | ConvertTo-Json -Compress") {
+        Ok(json) => match serde_json::from_str::<serde_json::Value>(&json) {
+            Ok(v) => DefenderTelemetry {
+                available: true,
+                realtime_protection: v.get("RealTimeProtectionEnabled").and_then(|x| x.as_bool()),
+                tamper_protection: v
+                    .get("IsTamperProtected")
+                    .or_else(|| v.get("IsTamperProtectionEnabled"))
+                    .and_then(|x| x.as_bool()),
+                engine_version: v
+                    .get("AMEngineVersion")
+                    .and_then(|x| x.as_str())
+                    .map(String::from),
+                signature_version: v
+                    .get("AntivirusSignatureVersion")
+                    .and_then(|x| x.as_str())
+                    .map(String::from),
+                error: None,
+            },
+            Err(e) => DefenderTelemetry {
+                available: false,
+                error: Some(format!("parse Get-MpComputerStatus: {e}")),
+                ..DefenderTelemetry::default()
+            },
+        },
+        Err(e) => DefenderTelemetry {
+            available: false,
+            error: Some(e),
+            ..DefenderTelemetry::default()
+        },
+    }
+}
+
+#[cfg(windows)]
+fn refresh_av_products() -> (Vec<AvProduct>, Option<String>) {
+    match query_security_center() {
+        Ok(status) => (status.products, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    }
+}
+
+#[cfg(windows)]
+fn amsi_ok() -> bool {
+    // Probe-only: create + drop the client context.
+    AmsiScanner::new("ZRayWscProbe").is_ok()
+}
+
+#[cfg(windows)]
+fn mode_apply_note(mode: SyncMode) -> String {
+    let elevated = is_elevated();
+    match (mode, elevated) {
+        (SyncMode::PrimaryStandaloneMode, true) => match apply_realtime(true) {
+            Ok(()) => "Defender real-time paused via Set-MpPreference -DisableRealtimeMonitoring $true"
+                .to_string(),
+            Err(e) => format!("mode saved; Defender pause failed: {e}"),
+        },
+        (SyncMode::PrimaryStandaloneMode, false) => {
+            "mode saved; Defender pause skipped — run Z-Ray elevated to request it".to_string()
+        }
+        (SyncMode::CoexistenceMode, true) => match apply_realtime(false) {
+            Ok(()) => "Defender real-time re-enabled — coexistence active".to_string(),
+            Err(e) => format!("mode saved; Defender re-enable failed: {e}"),
+        },
+        (SyncMode::CoexistenceMode, false) => {
+            "mode saved; ensure Defender real-time stays enabled (coexistence)".to_string()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_add_exclusion(_path: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn apply_remove_exclusion(_path: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn defender_telemetry() -> DefenderTelemetry {
+    DefenderTelemetry {
+        available: true,
+        realtime_protection: Some(true),
+        tamper_protection: Some(true),
+        engine_version: Some(SIM_ENGINE.to_string()),
+        signature_version: Some(SIM_SIGNATURE.to_string()),
+        error: None,
+    }
+}
+
+/// Deterministic simulated Security Center snapshot for non-Windows CI.
+#[cfg(not(windows))]
+fn refresh_av_products() -> (Vec<AvProduct>, Option<String>) {
+    (
+        vec![AvProduct {
+            display_name: "Microsoft Defender Antivirus".to_string(),
+            exe_path: String::new(),
+            product_state: 0x61_100,
+        }],
+        None,
+    )
+}
+
+#[cfg(not(windows))]
+fn amsi_ok() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn mode_apply_note(_mode: SyncMode) -> String {
+    "simulated on this platform — no Windows Defender present".to_string()
+}
+
+// --- public bridge API ----------------------------------------------------
+
+/// Live status: refresh platform telemetry, persist it, and return the report.
+pub fn status() -> WscStatusReport {
+    let path = state_path();
+    let mut state = load_at(&path);
+    let (products, _av_error) = refresh_av_products();
+    state.av_products = products;
+    state.defender = defender_telemetry();
+    state.amsi_ok = amsi_ok();
+    state.simulated = !cfg!(windows);
+    state.last_refresh = unix_now();
+    let _ = save_at(&path, &state);
+    WscStatusReport::new(state)
+}
+
+/// Switch the bridge mode (and, on Windows when elevated, request the
+/// Defender real-time pause / re-enable that the mode implies).
+pub fn set_mode(mode: SyncMode) -> Result<WscStatusReport, WscError> {
+    let path = state_path();
+    let mut state = load_at(&path);
+    state.mode = mode;
+    state.mode_note = Some(mode_apply_note(mode));
+    save_at(&path, &state)?;
+    Ok(WscStatusReport::new(state))
+}
+
+/// Whitelist `path` in Z-Ray's bridge state and — on Windows — in the
+/// official Defender exclusion list (`Add-MpPreference -ExclusionPath`).
+/// Idempotent: re-syncing an existing path retries a failed Defender write
+/// without duplicating the entry.
+pub fn sync_trust_path(path: &str, source: &str) -> Result<DefenderExclusion, WscError> {
+    sync_path_at(&state_path(), path, source)
+}
+
+/// Spec-named manual sync entry point (`POST /api/wsc/exclude`).
+pub fn sync_defender_exclusion(path: &str) -> Result<DefenderExclusion, WscError> {
+    sync_trust_path(path, "manual")
+}
+
+/// Revoke a synced path from Z-Ray's list and from Defender's exclusions.
+pub fn remove_defender_exclusion(path: &str) -> Result<String, WscError> {
+    remove_at(&state_path(), path)
+}
+
+/// Resolve a trust action's file path — explicit path context → registry
+/// event's process → the active card's path — and whitelist it.
+pub fn sync_action(action: crate::custom_notify::CardAction, context: &str) -> Option<DefenderExclusion> {
+    sync_action_at(&state_path(), action, context, "trust")
+}
+
+/// Whitelist the active notification card's file (Allow / Trust hooks).
+pub fn sync_active_card(source: &str) -> Option<DefenderExclusion> {
+    sync_active_card_at(&state_path(), source)
+}
+
+/// Auto-register Z-Ray's own binary + quarantine vault with the bridge.
+/// Called from `zray install` and shield startup.
+pub fn register_default_exclusions(source: &str) -> Vec<DefenderExclusion> {
+    let mut paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        paths.push(exe.display().to_string());
+    }
+    paths.push(zray_vault::default_vault_root().display().to_string());
+    register_paths(&paths, source)
+}
+
+fn register_paths(paths: &[String], source: &str) -> Vec<DefenderExclusion> {
+    register_paths_at(&state_path(), paths, source)
+}
+
+fn looks_like_path(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && (value.contains(':') || value.starts_with('/') || value.starts_with("\\\\"))
+}
+
+fn sync_path_at(
+    state: &Path,
+    path: &str,
+    source: &str,
+) -> Result<DefenderExclusion, WscError> {
+    let target = path.trim();
+    if target.is_empty() {
+        return Err(WscError::Other("empty path".to_string()));
+    }
+    let mut state_data = load_at(state);
+    let apply_result = apply_add_exclusion(target);
+    let entry = DefenderExclusion {
+        path: target.to_string(),
+        source: source.to_string(),
+        synced_at: unix_now(),
+        applied: apply_result.is_ok() && cfg!(windows),
+        error: apply_result.err(),
+    };
+    state_data.exclusions.retain(|e| e.path != entry.path);
+    state_data.exclusions.push(entry.clone());
+    save_at(state, &state_data)?;
+    Ok(entry)
+}
+
+fn sync_action_at(
+    state: &Path,
+    action: crate::custom_notify::CardAction,
+    context: &str,
+    source: &str,
+) -> Option<DefenderExclusion> {
+    use crate::custom_notify::CardAction;
+    let context = context.trim();
+    if looks_like_path(context) {
+        return sync_path_at(state, context, source).ok();
+    }
+    // TrustOptimizer context may be a registry event id — resolve its process.
+    if action == CardAction::TrustOptimizer {
+        if let Ok(id) = context.parse::<u64>() {
+            if let Some(process) = crate::registry_sentry::event_process_path(id) {
+                if looks_like_path(&process) {
+                    return sync_path_at(state, &process, source).ok();
+                }
+            }
+        }
+    }
+    sync_active_card_at(state, source)
+}
+
+fn sync_active_card_at(state: &Path, source: &str) -> Option<DefenderExclusion> {
+    let (_, card) = crate::custom_notify::last_card()?;
+    let path = card.path.trim();
+    if !looks_like_path(path) {
+        return None;
+    }
+    sync_path_at(state, path, source).ok()
+}
+
+fn register_paths_at(
+    state: &Path,
+    paths: &[String],
+    source: &str,
+) -> Vec<DefenderExclusion> {
+    paths
+        .iter()
+        .filter_map(|p| sync_path_at(state, p, source).ok())
+        .collect()
+}
+
+fn remove_at(state: &Path, path: &str) -> Result<String, WscError> {
+    let target = path.trim();
+    let mut state_data = load_at(state);
+    if !state_data.exclusions.iter().any(|e| e.path == target) {
+        return Err(WscError::Other(format!(
+            "{target} is not in the synced exclusion list"
+        )));
+    }
+    // Best-effort Defender-side removal; on failure keep the list entry so
+    // the dashboard reflects what Defender still holds.
+    if let Err(e) = apply_remove_exclusion(target) {
+        if cfg!(windows) {
+            return Err(WscError::Other(format!("Defender removal failed: {e}")));
+        }
+    }
+    state_data.exclusions.retain(|e| e.path != target);
+    save_at(state, &state_data)?;
+    Ok(format!("removed {target}"))
+}
+
+// --- tests ---------------------------------------------------------------
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::custom_notify::{set_last_card, CardAction, CardSpec};
+    use zray_engine::report::ThreatVerdict;
+
+    fn temp_state(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("zray-wsc-{}-{tag}.json", std::process::id()))
+    }
+
+    #[test]
+    fn state_roundtrip_persists() {
+        let path = temp_state("roundtrip");
+        let mut state = WscSyncState::default();
+        state.mode = SyncMode::PrimaryStandaloneMode;
+        state.exclusions.push(DefenderExclusion {
+            path: r"C:\Tools\game.exe".to_string(),
+            source: "trust".to_string(),
+            synced_at: 1_700_000_000,
+            applied: true,
+            error: None,
+        });
+        save_at(&path, &state).expect("state save");
+        let loaded = load_at(&path);
+        assert_eq!(loaded.mode, SyncMode::PrimaryStandaloneMode);
+        assert_eq!(loaded.exclusions.len(), 1);
+        assert_eq!(loaded.exclusions[0].source, "trust");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mode_switch_persists() {
+        let path = temp_state("mode");
+        let mut state = load_at(&path);
+        state.mode = SyncMode::PrimaryStandaloneMode;
+        save_at(&path, &state).expect("state save");
+        assert_eq!(load_at(&path).mode, SyncMode::PrimaryStandaloneMode);
+        let mut back = load_at(&path);
+        back.mode = SyncMode::CoexistenceMode;
+        save_at(&path, &back).expect("state save");
+        assert_eq!(load_at(&path).mode, SyncMode::CoexistenceMode);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn status_line_matches_spec() {
+        let mut state = WscSyncState::default();
+        assert_eq!(state.status_line(), "🟢 Synced · Coexistence Active");
+        state.mode = SyncMode::PrimaryStandaloneMode;
+        assert!(state.status_line().contains("Primary Standalone"));
+    }
+
+    #[test]
+    fn api_payload_shape() {
+        let mut state = WscSyncState::default();
+        state.exclusions.push(DefenderExclusion {
+            path: "/vault/x".to_string(),
+            source: "restore".to_string(),
+            synced_at: 42,
+            applied: false,
+            error: None,
+        });
+        let report = WscStatusReport::new(state);
+        let value = serde_json::to_value(&report).expect("serialize report");
+        for key in [
+            "mode",
+            "defender",
+            "exclusions",
+            "simulated",
+            "amsi_ok",
+            "av_products",
+            "last_refresh",
+            "status_line",
+        ] {
+            assert!(value.get(key).is_some(), "missing payload key {key}");
+        }
+        assert_eq!(value["status_line"], "🟢 Synced · Coexistence Active");
+        assert_eq!(value["exclusions"][0]["path"], "/vault/x");
+        assert_eq!(
+            serde_json::to_value(SyncMode::CoexistenceMode).expect("mode"),
+            "coexistence_mode"
+        );
+    }
+
+    // The following tests exercise the apply path. On Windows CI that would
+    // spawn a real `Add-MpPreference`, so they are gated exactly like the
+    // registry simulate tests: never mutate a live machine from tests.
+    #[cfg(not(windows))]
+    #[test]
+    fn trust_records_and_dedups() {
+        let path = temp_state("trust");
+        let first = sync_path_at(&path, r"C:\Tweaks\tweak.exe", "trust").expect("sync");
+        assert_eq!(first.source, "trust");
+        let second = sync_path_at(&path, r"C:\Tweaks\tweak.exe", "restore").expect("sync");
+        assert_eq!(second.source, "restore");
+        let state = load_at(&path);
+        assert_eq!(state.exclusions.len(), 1, "duplicate paths collapse");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn automatic_restore_and_register_sources() {
+        let path = temp_state("restore");
+        let restored = sync_path_at(&path, "/vault/restored.exe", "restore").expect("sync");
+        assert_eq!(restored.source, "restore");
+        let registered = register_paths_at(
+            &path,
+            &[
+                "/opt/zray/zray".to_string(),
+                "/vault/quarantine".to_string(),
+            ],
+            "shield",
+        );
+        assert_eq!(registered.len(), 2);
+        let state = load_at(&path);
+        assert!(state.exclusions.iter().any(|e| e.source == "restore"));
+        assert_eq!(
+            state.exclusions.iter().filter(|e| e.source == "shield").count(),
+            2
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn active_card_and_context_resolve_paths() {
+        let path = temp_state("card");
+        let spec = CardSpec::for_verdict(
+            ThreatVerdict::NoticeSystemOptimizer,
+            r"C:\Tweaks\tweak.exe",
+            "test",
+            None,
+            r"C:\Tweaks\tweak.exe",
+        );
+        set_last_card(&spec);
+        let from_card = sync_active_card_at(&path, "trust").expect("card sync");
+        assert_eq!(from_card.path, r"C:\Tweaks\tweak.exe");
+        let from_context =
+            sync_action_at(&path, CardAction::TrustOptimizer, r"D:\app\setup.exe", "trust")
+                .expect("context sync");
+        assert_eq!(from_context.path, r"D:\app\setup.exe");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn remove_rewrites_state() {
+        let path = temp_state("remove");
+        sync_path_at(&path, "/tmp/keep.out", "manual").expect("sync");
+        let detail = remove_at(&path, "/tmp/keep.out").expect("remove");
+        assert!(detail.contains("/tmp/keep.out"));
+        assert!(load_at(&path).exclusions.is_empty());
+        assert!(remove_at(&path, "/tmp/missing").is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn simulated_snapshot_is_deterministic() {
+        let (products, error) = refresh_av_products();
+        assert!(error.is_none());
+        assert_eq!(products.len(), 1);
+        assert_eq!(products[0].product_state, 0x61_100);
+        let defender = defender_telemetry();
+        assert!(defender.available);
+        assert_eq!(defender.realtime_protection, Some(true));
+        assert_eq!(defender.engine_version.as_deref(), Some(SIM_ENGINE));
+        assert!(!amsi_ok());
     }
 }
 

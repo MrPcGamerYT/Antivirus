@@ -166,6 +166,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fsevent-sys"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -307,6 +315,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 dependencies = [
  "bitflags 2.9.4",
  "filetime",
+ "fsevent-sys",
  "inotify",
  "kqueue",
  "libc",
@@ -688,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "zray-cache"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "serde",
@@ -699,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "zray-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -716,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "zray-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "base64",
@@ -730,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "zray-realtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "notify",
  "serde",
@@ -744,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "zray-vault"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "libc",

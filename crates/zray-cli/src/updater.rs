@@ -159,7 +159,12 @@ pub fn target_asset_name() -> &'static str {
     {
         "zray-linux-x86_64"
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(all(not(windows), target_os = "macos"))]
+    {
+        // Universal binary published by release-build.yml's build-macos job.
+        "zray-macos-universal"
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         "zray-linux-x86_64"
     }
