@@ -86,24 +86,24 @@ Section "Z-Ray (required)" SEC_MAIN
   ; --- Context menu: Scan with Z-Ray (files + folders) --------------
   WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "" "🛡️ Scan with Z-Ray X-Ray"
   WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "" "🛡️ Scan with Z-Ray X-Ray"
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
 
   ; Archive associations (.zip/.7z/.rar) get the X-Ray menu too
   WriteRegStr HKCR ".zip\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".zip\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".zip\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".zip\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR ".7z\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".7z\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".7z\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".7z\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR ".rar\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".rar\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".rar\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".rar\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
 
   ; Auto-start the Z-Pulse tray shield at logon (all users)
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" "\"$INSTDIR\${PRODUCT_EXE}\" tray"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" '"$INSTDIR\${PRODUCT_EXE}" tray'
 
   ; --- Uninstaller + Add/Remove Programs entry ----------------------------
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -111,7 +111,7 @@ Section "Z-Ray (required)" SEC_MAIN
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "UninstallString" "\"$INSTDIR\uninstall.exe\""
+  WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegDWORD HKLM "${PRODUCT_UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${PRODUCT_UNINST_KEY}" "NoRepair" 1
