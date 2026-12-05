@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Z-Ray · Z-Pulse gothic shield mark — electric-blue palette (playbook.png),
+       vector twin of assets/zray.png -->
+  <defs>
+    <linearGradient id="shieldFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A1230"/>
+      <stop offset="1" stop-color="#02040F"/>
+    </linearGradient>
+    <linearGradient id="strokeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0055FF"/>
+      <stop offset="0.5" stop-color="#9CC8FF"/>
+      <stop offset="1" stop-color="#5AB0FF"/>
+    </linearGradient>
+    <linearGradient id="zGrad" x1="0.1" y1="0.1" x2="0.9" y2="0.9">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#B4E1FF"/>
+      <stop offset="1" stop-color="#0065FA"/>
+    </linearGradient>
+
+    <filter id="neonGlow" x="-70%" y="-70%" width="240%" height="240%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="8" result="b1"/>
+      <feFlood flood-color="#0055FF" flood-opacity="0.95" result="c1"/>
+      <feComposite in="c1" in2="b1" operator="in" result="g1"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="24" result="b2"/>
+      <feFlood flood-color="#5AB0FF" flood-opacity="0.5" result="c2"/>
+      <feComposite in="c2" in2="b2" operator="in" result="g2"/>
+      <feMerge>
+        <feMergeNode in="g1"/>
+        <feMergeNode in="g2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="zGlow" x="-70%" y="-70%" width="240%" height="240%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="13" result="b"/>
+      <feFlood flood-color="#0065FA" flood-opacity="0.9" result="c"/>
+      <feComposite in="c" in2="b" operator="in" result="g"/>
+      <feMerge>
+        <feMergeNode in="g"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="softShadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+
+    <path id="shieldPath" d="M 256.0,39.9 C 324.1,39.9 360.9,38.3 425.0,61.4 C 469.0,77.4 454.4,127.3 456.7,174.1 C 460.2,245.0 433.1,281.9 389.1,337.9 C 350.1,387.6 335.9,416.2 294.4,463.4 C 281.4,478.1 266.8,477.6 256.0,494.1 C 245.2,477.6 230.6,478.1 217.6,463.4 C 176.1,416.2 161.9,387.6 122.9,337.9 C 78.9,281.9 51.8,245.0 55.3,174.1 C 57.6,127.3 43.0,77.4 87.0,61.4 C 151.1,38.3 187.9,39.9 256.0,39.9 Z"/>
+    <clipPath id="shieldClip">
+      <use href="#shieldPath"/>
+    </clipPath>
+    <path id="zPoly" d="M 199.7,152.7 L 206.6,157.2 L 392.4,157.2 L 344.2,191.5 L 222.1,299.7 L 334.4,300.9 L 340.5,298.1 L 331.1,298.1 L 338.5,296.8 L 238.4,296.0 L 356.4,294.0 L 345.4,299.7 L 339.7,308.3 L 341.7,303.4 L 337.7,304.2 L 320.5,316.8 L 309.1,329.1 L 318.1,332.3 L 127.0,335.6 L 247.4,222.5 L 283.8,193.1 L 196.0,193.5 L 173.9,198.0 L 187.8,168.2 L 183.7,157.6 Z"/>
+  </defs>
+
+  <!-- transparent field: only the mark's own glow paints outside the shield -->
+
+  <!-- obsidian armor core + Z-Pulse radar rings -->
+  <g clip-path="url(#shieldClip)">
+    <use href="#shieldPath" fill="url(#shieldFill)"/>
+    <g fill="none" stroke="#2E7BFF" stroke-width="2">
+      <circle cx="256" cy="239" r="70"  opacity="0.16"/>
+      <circle cx="256" cy="239" r="104" opacity="0.13"/>
+      <circle cx="256" cy="239" r="138" opacity="0.10"/>
+      <circle cx="256" cy="239" r="172" opacity="0.08"/>
+      <circle cx="256" cy="239" r="206" opacity="0.06"/>
+      <circle cx="256" cy="239" r="240" opacity="0.05"/>
+    </g>
+  </g>
+
+
+  <!-- Z monogram (exact playbook silhouette): drop-shadow → glow → chrome -->
+  <use href="#zPoly" transform="translate(5,6)" fill="#01030C"
+       opacity="0.5" filter="url(#softShadow)"/>
+  <use href="#zPoly" fill="#0065FA" opacity="0.6" filter="url(#zGlow)"/>
+  <use href="#zPoly" fill="url(#zGrad)"/>
+
+  <!-- neon rim + metallic edge -->
+  <use href="#shieldPath" fill="none" stroke="url(#strokeGrad)" stroke-width="4.5"
+       filter="url(#neonGlow)"/>
+  <use href="#shieldPath" fill="none" stroke="url(#strokeGrad)" stroke-width="2.5"
+       opacity="0.95"/>
+
+</svg>

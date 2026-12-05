@@ -1,0 +1,203 @@
+name: CI & Release
+
+# One pipeline for everything (spec §6):
+#   push (main/master/arena/**) · pull_request · workflow_dispatch · v* tags
+# Jobs:
+#   test-linux              — fmt, check, tests, 12/12 verdicts, X-Ray + vault loops
+#   build-and-test-windows  — full cfg(windows) compile (0 warnings), live
+#                             scan-memory, LTO build, NSIS setup, SHA256SUMS
+#   release                 — official GitHub Release on v* tags / dispatch
+
+on:
+  push:
+    branches: [main, master, "arena/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.3.0)"
+        required: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-linux:
+    name: test-linux (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustup component add rustfmt
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo check (workspace)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --workspace --all-targets
+
+      - name: cargo test (workspace)
+        run: cargo test --workspace
+
+      - name: Z-Ray test-verdicts (12/12)
+        run: cargo run --quiet -p zray-cli -- test-verdicts
+
+      - name: Archive X-Ray tests (zip / bomb / password unlock)
+        run: cargo test -p zray-engine archive
+
+      - name: Quarantine restore loop tests (whitelist, no re-scan)
+        run: cargo test -p zray-vault
+        env:
+          ZRAY_VAULT_DIR: ${{ runner.temp }}/zray-vault-ci
+
+      - name: Release build (~2 MB, fat LTO)
+        run: cargo build --release
+
+  build-and-test-windows:
+    name: build-and-test-windows (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    needs: test-linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable-msvc)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: cargo check (verifies ALL #[cfg(windows)] code)
+        shell: bash
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --workspace --all-targets
+
+      - name: cargo test (workspace)
+        run: cargo test --workspace
+
+      - name: Z-Ray test-verdicts (12/12)
+        shell: bash
+        run: cargo run --quiet -p zray-cli -- test-verdicts
+
+      - name: Live scan-memory (Windows Server processes — 0 FP gate)
+        shell: bash
+        run: cargo run --quiet -p zray-cli -- scan-memory
+
+      - name: Stripped LTO release build
+        run: cargo build --release
+
+      - name: Package ZRay-Portable-Windows-x64.zip + raw self-update asset
+        shell: bash
+        run: |
+          stage="dist/ZRay-Portable-Windows-x64"
+          mkdir -p "$stage"
+          cp target/release/zray.exe "$stage/"
+          cp README.md "$stage/" 2>/dev/null || true
+          7z a dist/ZRay-Portable-Windows-x64.zip "$stage/*"
+          # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
+          cp target/release/zray.exe dist/zray-windows-x64.exe
+
+      - name: Compile ZRay-Setup-x86_64.exe (NSIS)
+        shell: bash
+        run: |
+          choco install nsis -y --no-progress
+          makensis installer/zray-installer.nsi
+          mkdir -p dist
+          cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
+
+      - name: SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum * > SHA256SUMS.txt
+          else
+            certutil -hashfile ZRay-Setup-x86_64.exe SHA256 | sed -n '2p' > sum_setup.txt
+            certutil -hashfile ZRay-Portable-Windows-x64.zip SHA256 | sed -n '2p' > sum_zip.txt
+            echo "$(cat sum_setup.txt)  ZRay-Setup-x86_64.exe" > SHA256SUMS.txt
+            echo "$(cat sum_zip.txt)  ZRay-Portable-Windows-x64.zip" >> SHA256SUMS.txt
+            rm -f sum_setup.txt sum_zip.txt
+          fi
+          cat SHA256SUMS.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: |
+            dist/ZRay-Setup-x86_64.exe
+            dist/ZRay-Portable-Windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  package-linux:
+    name: package-linux
+    runs-on: ubuntu-latest
+    needs: test-linux
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release
+      - name: Package zray-linux-x86_64.tar.gz + raw self-update asset
+        run: |
+          stage="dist/zray-linux-x86_64-pkg"
+          mkdir -p "$stage"
+          cp target/release/zray "$stage/zray"
+          cp README.md "$stage/" 2>/dev/null || true
+          tar -czf dist/zray-linux-x86_64.tar.gz -C dist zray-linux-x86_64-pkg
+          # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
+          cp target/release/zray dist/zray-linux-x86_64
+          cd dist && sha256sum zray-linux-x86_64.tar.gz zray-linux-x86_64 > SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: |
+            dist/zray-linux-x86_64.tar.gz
+            dist/SHA256SUMS-linux.txt
+
+  release:
+    name: release (v* tags / dispatch)
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [build-and-test-windows, package-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Merge checksums
+        run: |
+          cd dist
+          cat SHA256SUMS.txt SHA256SUMS-linux.txt 2>/dev/null | sort -k2 > SHA256SUMS.txt.merged || true
+          if [ -s SHA256SUMS.txt.merged ]; then mv SHA256SUMS.txt.merged SHA256SUMS.txt; else rm -f SHA256SUMS.txt.merged; fi
+          cat SHA256SUMS.txt 2>/dev/null || true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "not a release tag: $TAG"; exit 1 ;;
+          esac
+          NOTES="Z-Ray Antivirus & X-Ray Security — by Team Z-Lag
+
+          Zero Lag. Zero False Positives. 100% Explainable X-Ray Security.
+
+          Includes ZRay-Setup-x86_64.exe, ZRay-Portable-Windows-x64.zip,
+          zray-linux-x86_64.tar.gz and SHA256SUMS.txt."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/ZRay-Setup-x86_64.exe dist/ZRay-Portable-Windows-x64.zip dist/zray-windows-x64.exe dist/zray-linux-x86_64 dist/zray-linux-x86_64.tar.gz dist/SHA256SUMS.txt \
+              --title "Z-Ray ${TAG} — by Team Z-Lag" --notes "$NOTES"
+          fi

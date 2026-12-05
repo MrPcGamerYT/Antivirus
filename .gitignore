@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.locked
+*.meta.json
+vanguard.cache.json
+
+# python dev-tool bytecode
+__pycache__/
+*.pyc
