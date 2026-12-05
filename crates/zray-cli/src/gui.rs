@@ -72,7 +72,10 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
                         .and_then(|id| zray_realtime::registry_sentry::abort_installer(id).ok()),
                     CardAction::OpenFull => None,
                     other => {
-                        println!("[hud] {other:?} (context: {}) — file actions need `zray shield`", action.context);
+                        println!(
+                            "[hud] {other:?} (context: {}) — file actions need `zray shield`",
+                            action.context
+                        );
                         None
                     }
                 };
@@ -414,22 +417,18 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                             "200 OK",
                             &json!({ "ok": true, "detail": detail }),
                         ),
-                        Err(e) => respond_json(
-                            &mut stream,
-                            "200 OK",
-                            &json!({ "ok": false, "error": e }),
-                        ),
+                        Err(e) => {
+                            respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                        }
                     },
                 }
             }
             ("POST", "/api/sentry/simulate") => {
                 match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
                     Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => respond_json(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "ok": false, "error": e }),
-                    ),
+                    Err(e) => {
+                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
+                    }
                 }
             }
             ("POST", "/api/processes") => {

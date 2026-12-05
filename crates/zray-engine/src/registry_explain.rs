@@ -139,8 +139,7 @@ pub mod summaries {
     pub const RAM_CACHE: &str =
         "RAM & Cache Optimization: Memory Management keys altered — aggressive cache purge behavior.";
     /// Privacy / telemetry optimizer tweak.
-    pub const PRIVACY: &str =
-        "Privacy Optimization: AllowTelemetry/AdvertisingInfo disabled.";
+    pub const PRIVACY: &str = "Privacy Optimization: AllowTelemetry/AdvertisingInfo disabled.";
     /// Startup persistence summary — `app` is the program file name.
     pub fn startup(app: &str) -> String {
         format!("Added program '{app}' to start automatically on Windows boot.")
@@ -286,7 +285,9 @@ fn optimizer_reason(key: &str, val: &str) -> Option<&'static str> {
     }
     // UI responsiveness tweaks (Desktop/WindowMetrics/VisualFX).
     if is_ui_tweak_value(val)
-        && (key.contains("control panel") || key.contains("windowmetrics") || key.contains("desktop"))
+        && (key.contains("control panel")
+            || key.contains("windowmetrics")
+            || key.contains("desktop"))
     {
         return Some(summaries::UI_SPEED);
     }
@@ -333,7 +334,14 @@ fn is_startup_key(key: &str) -> bool {
 /// KMS tooling / cracked-serial signals — deliberately tight to keep
 /// false positives at zero.
 fn is_license_key(key: &str, val: &str) -> bool {
-    let kms_tool = ["kmspico", "kmsauto", "kms8", "microkms", "windows loader", "reloaded team"];
+    let kms_tool = [
+        "kmspico",
+        "kmsauto",
+        "kms8",
+        "microkms",
+        "windows loader",
+        "reloaded team",
+    ];
     if kms_tool.iter().any(|t| key.contains(t) || val.contains(t)) {
         return true;
     }
@@ -379,11 +387,7 @@ mod tests {
 
     #[test]
     fn ui_menu_show_delay_is_optimizer_with_exact_summary() {
-        let e = explain_registry_write(
-            r"Control Panel\Desktop",
-            "MenuShowDelay",
-            "0",
-        );
+        let e = explain_registry_write(r"Control Panel\Desktop", "MenuShowDelay", "0");
         assert_eq!(e.action, RegistryAction::SystemOptimizer);
         assert_eq!(e.verdict, Some(ThreatVerdict::NoticeSystemOptimizer));
         assert_eq!(e.summary, summaries::UI_SPEED);
@@ -428,8 +432,14 @@ mod tests {
     #[test]
     fn telemetry_privacy_keys_are_privacy_optimization() {
         for (key, val) in [
-            (r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry"),
-            (r"SOFTWARE\Policies\Microsoft\Windows AdvertisingInfo", "DisabledByGroupPolicy"),
+            (
+                r"SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+                "AllowTelemetry",
+            ),
+            (
+                r"SOFTWARE\Policies\Microsoft\Windows AdvertisingInfo",
+                "DisabledByGroupPolicy",
+            ),
         ] {
             let e = explain_registry_write(key, val, "0");
             if val == "AllowTelemetry" {
@@ -455,7 +465,10 @@ mod tests {
         );
         assert_eq!(e.action, RegistryAction::StartupPersistence);
         assert_eq!(e.verdict, None);
-        assert_eq!(e.summary, "Added program 'evil.exe' to start automatically on Windows boot.");
+        assert_eq!(
+            e.summary,
+            "Added program 'evil.exe' to start automatically on Windows boot."
+        );
         assert_eq!(e.badge, RegistryBadge::Startup);
     }
 
@@ -474,11 +487,21 @@ mod tests {
     fn kms_and_serial_keys_are_license_bypass_with_exact_summary() {
         for (key, val) in [
             (r"SOFTWARE\KMSpico", "Service"),
-            (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DigitalProductId"),
-            (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "BackupProductKeyDefault"),
+            (
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "DigitalProductId",
+            ),
+            (
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                "BackupProductKeyDefault",
+            ),
         ] {
             let e = explain_registry_write(key, val, "1");
-            assert_eq!(e.action, RegistryAction::LicenseBypass, "key={key} val={val}");
+            assert_eq!(
+                e.action,
+                RegistryAction::LicenseBypass,
+                "key={key} val={val}"
+            );
             assert_eq!(e.verdict, Some(ThreatVerdict::NoticeUnlicensedApp));
             assert_eq!(e.summary, summaries::LICENSE_PATCH);
             assert_eq!(e.badge, RegistryBadge::License);
@@ -555,7 +578,7 @@ mod tests {
             "1",
         );
         assert!(e.hostile); // sanity: this one IS hostile
-        // Ordinary file association keys are unrecognised.
+                            // Ordinary file association keys are unrecognised.
         let e = explain_registry_write(r"SOFTWARE\Classes\.txt", "", "txtfile");
         assert_eq!(e.action, RegistryAction::Unrecognized);
     }

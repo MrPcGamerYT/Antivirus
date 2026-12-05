@@ -221,10 +221,7 @@ fn synth_raw(value_type: u32, data: &str) -> String {
             .map(|v| to_hex(&v.to_le_bytes()))
             .unwrap_or_default(),
         _ => {
-            let wide: Vec<u8> = data
-                .encode_utf16()
-                .flat_map(|u| u.to_le_bytes())
-                .collect();
+            let wide: Vec<u8> = data.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
             to_hex(&wide)
         }
     }
@@ -459,16 +456,23 @@ fn open_key(key_path: &str) -> Result<usize, String> {
     const ERROR_SUCCESS: i32 = 0;
 
     let lower = key_path.to_lowercase();
-    let (root, rest) = if lower.starts_with("hkey_local_machine\\")
-        || lower.starts_with("hklm\\")
-    {
-        (HKEY_LOCAL_MACHINE, key_path.find('\\').map(|i| i + 1).unwrap_or(0))
+    let (root, rest) = if lower.starts_with("hkey_local_machine\\") || lower.starts_with("hklm\\") {
+        (
+            HKEY_LOCAL_MACHINE,
+            key_path.find('\\').map(|i| i + 1).unwrap_or(0),
+        )
     } else if lower.starts_with("hkey_current_user\\") || lower.starts_with("hkcu\\") {
-        (HKEY_CURRENT_USER, key_path.find('\\').map(|i| i + 1).unwrap_or(0))
+        (
+            HKEY_CURRENT_USER,
+            key_path.find('\\').map(|i| i + 1).unwrap_or(0),
+        )
     } else {
         return Err(format!("unsupported hive in key path: {key_path}"));
     };
-    let sub: Vec<u16> = key_path[rest..].encode_utf16().chain(std::iter::once(0)).collect();
+    let sub: Vec<u16> = key_path[rest..]
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut out: usize = 0;
     let rc = unsafe {
         RegOpenKeyExW(
@@ -504,7 +508,11 @@ fn platform_restore(event: &RegistryEvent) -> Result<(), String> {
     const ERROR_SUCCESS: i32 = 0;
 
     let hkey = open_key(&event.key_path)?;
-    let name: Vec<u16> = event.value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = event
+        .value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let result = if event.old_raw_hex.is_empty() && event.old_data.is_empty() {
         // Value was absent before the write → delete it to restore state.
         let rc = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
@@ -638,11 +646,10 @@ fn begin_installer_inner(pid: u32, process_path: &str, trusted: bool) -> Install
     let mut state = lock_state();
 
     // Re-open existing session for this pid if still live.
-    if let Some(existing) = state
-        .sessions
-        .iter()
-        .rev()
-        .find(|s| s.pid == pid && matches!(s.state, SessionState::Active | SessionState::Allowed))
+    if let Some(existing) =
+        state.sessions.iter().rev().find(|s| {
+            s.pid == pid && matches!(s.state, SessionState::Active | SessionState::Allowed)
+        })
     {
         return existing.clone();
     }
@@ -756,8 +763,7 @@ fn terminate_process(pid: u32) -> String {
     {
         #[link(name = "kernel32")]
         extern "system" {
-            fn OpenProcess(dwdesiredaccess: u32, binherithandle: i32, dwprocessid: u32)
-                -> isize;
+            fn OpenProcess(dwdesiredaccess: u32, binherithandle: i32, dwprocessid: u32) -> isize;
             fn TerminateProcess(hprocess: isize, uexitcode: u32) -> i32;
             fn CloseHandle(hobject: isize) -> i32;
         }
@@ -1020,21 +1026,41 @@ fn watch_specs() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
         (
             "HKLM",
             r"SOFTWARE\Policies\Microsoft\Windows Defender",
-            &["DisableAntiSpyware", "DisableRealtimeMonitoring", "DisableBehaviorMonitoring"],
+            &[
+                "DisableAntiSpyware",
+                "DisableRealtimeMonitoring",
+                "DisableBehaviorMonitoring",
+            ],
         ),
         (
             "HKLM",
             r"SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection",
-            &["DisableRealtimeMonitoring", "DisableBehaviorMonitoring", "DisableOnAccessProtection"],
+            &[
+                "DisableRealtimeMonitoring",
+                "DisableBehaviorMonitoring",
+                "DisableOnAccessProtection",
+            ],
         ),
         (
             "HKCU",
             r"Control Panel\Desktop",
             &["MenuShowDelay", "DragFullWindows", "VisualFXSetting"],
         ),
-        ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", &[]),
-        ("HKCU", r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", &[]),
-        ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", &[]),
+        (
+            "HKCU",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            &[],
+        ),
+        (
+            "HKCU",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            &[],
+        ),
+        (
+            "HKLM",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            &[],
+        ),
         (
             "HKCU",
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
@@ -1128,13 +1154,22 @@ fn read_key(key_path: &str) -> Result<usize, String> {
 
     let lower = key_path.to_lowercase();
     let (root, rest) = if lower.starts_with("hklm\\") || lower.starts_with("hkey_local_machine\\") {
-        (HKEY_LOCAL_MACHINE, key_path.find('\\').map(|i| i + 1).unwrap_or(0))
+        (
+            HKEY_LOCAL_MACHINE,
+            key_path.find('\\').map(|i| i + 1).unwrap_or(0),
+        )
     } else if lower.starts_with("hkcu\\") || lower.starts_with("hkey_current_user\\") {
-        (HKEY_CURRENT_USER, key_path.find('\\').map(|i| i + 1).unwrap_or(0))
+        (
+            HKEY_CURRENT_USER,
+            key_path.find('\\').map(|i| i + 1).unwrap_or(0),
+        )
     } else {
         return Err(format!("unsupported hive: {key_path}"));
     };
-    let sub: Vec<u16> = key_path[rest..].encode_utf16().chain(std::iter::once(0)).collect();
+    let sub: Vec<u16> = key_path[rest..]
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut out: usize = 0;
     let rc = unsafe { RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut out) };
     if rc != 0 {
@@ -1163,7 +1198,14 @@ fn reg_query(key_path: &str, value: &str) -> Option<(u32, String)> {
     let mut ty: u32 = 0;
     let mut len: u32 = 0;
     let rc = unsafe {
-        RegQueryValueExW(hkey, name.as_ptr(), std::ptr::null_mut(), &mut ty, std::ptr::null_mut(), &mut len)
+        RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut len,
+        )
     };
     if rc != 0 && rc != 234 {
         unsafe { RegCloseKey(hkey) };
@@ -1202,7 +1244,9 @@ fn decode_reg_data(ty: u32, bytes: &[u8]) -> String {
                 .chunks_exact(2)
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
-            String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()
+            String::from_utf16_lossy(&units)
+                .trim_end_matches('\0')
+                .to_string()
         }
         4 => bytes
             .first_chunk::<4>()
@@ -1308,7 +1352,8 @@ fn reg_enum_subkeys(key_path: &str) -> Vec<String> {
 fn detect_installer_process() {
     use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
 
     const PATTERNS: [&str; 4] = ["setup", "install", "innosetup", "msiexec"];
@@ -1328,14 +1373,10 @@ fn detect_installer_process() {
             let pid = pentry.th32ProcessID;
             let name = String::from_utf16_lossy(&pentry.szExeFile);
             let lower = name.to_lowercase();
-            if pid != 0
-                && pid != std::process::id()
-                && PATTERNS.iter().any(|p| lower.contains(p))
-            {
+            if pid != 0 && pid != std::process::id() && PATTERNS.iter().any(|p| lower.contains(p)) {
                 let mut state = lock_state();
                 let already = state.sessions.iter().any(|s| {
-                    s.pid == pid
-                        && matches!(s.state, SessionState::Active | SessionState::Allowed)
+                    s.pid == pid && matches!(s.state, SessionState::Active | SessionState::Allowed)
                 });
                 let allowed = state.allowed.contains(&name);
                 drop(state);

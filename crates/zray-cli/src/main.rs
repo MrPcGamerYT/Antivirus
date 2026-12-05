@@ -587,9 +587,8 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
             // Installer lifecycle: attribute created files to the active
             // registry-sentry session (no-op when no installer is running).
             if kind == "created" {
-                let _ = zray_realtime::registry_sentry::note_file_created(
-                    &path.display().to_string(),
-                );
+                let _ =
+                    zray_realtime::registry_sentry::note_file_created(&path.display().to_string());
             }
         }
     }) {
@@ -645,11 +644,10 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                     println!("{} opening Z-Ray dashboard…", color.cyan("[hud]"));
                 }
                 CardAction::AllowInstall => {
-                    let detail = action
-                        .context
-                        .parse::<u64>()
-                        .ok()
-                        .and_then(|id| zray_realtime::registry_sentry::allow_installer(id).ok());
+                    let detail =
+                        action.context.parse::<u64>().ok().and_then(|id| {
+                            zray_realtime::registry_sentry::allow_installer(id).ok()
+                        });
                     match detail {
                         Some(d) => println!("{} {d}", color.green("[hud]")),
                         None => println!("{} allow failed", color.red("[hud]")),
@@ -667,11 +665,10 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                     }
                 }
                 CardAction::AbortInstaller => {
-                    let detail = action
-                        .context
-                        .parse::<u64>()
-                        .ok()
-                        .and_then(|id| zray_realtime::registry_sentry::abort_installer(id).ok());
+                    let detail =
+                        action.context.parse::<u64>().ok().and_then(|id| {
+                            zray_realtime::registry_sentry::abort_installer(id).ok()
+                        });
                     match detail {
                         Some(d) => println!("{} {d}", color.red("[hud]")),
                         None => println!("{} abort failed", color.red("[hud]")),
