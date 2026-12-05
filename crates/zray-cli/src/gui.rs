@@ -604,8 +604,9 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     "coexistence" | "coexistence_mode" | "smart" => {
                         Some(zray_realtime::wsc::SyncMode::CoexistenceMode)
                     }
-                    "primary" | "primary_standalone" | "primary_standalone_mode"
-                    | "standalone" => Some(zray_realtime::wsc::SyncMode::PrimaryStandaloneMode),
+                    "primary" | "primary_standalone" | "primary_standalone_mode" | "standalone" => {
+                        Some(zray_realtime::wsc::SyncMode::PrimaryStandaloneMode)
+                    }
                     _ => None,
                 };
                 match mode {
@@ -639,7 +640,10 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     );
                     return Ok(());
                 }
-                let remove = parsed.get("remove").and_then(|r| r.as_bool()).unwrap_or(false);
+                let remove = parsed
+                    .get("remove")
+                    .and_then(|r| r.as_bool())
+                    .unwrap_or(false);
                 let outcome = if remove {
                     zray_realtime::wsc::remove_defender_exclusion(path)
                         .map(|detail| json!({ "ok": true, "detail": detail }))

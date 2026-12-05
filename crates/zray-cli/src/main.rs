@@ -1098,10 +1098,7 @@ fn cmd_quarantine_restore(id: &str) -> i32 {
                 zray_realtime::wsc::sync_trust_path(&path.display().to_string(), "restore")
             {
                 match entry.error {
-                    None => println!(
-                        "{}",
-                        c.dim("synced → Windows Security exclusions")
-                    ),
+                    None => println!("{}", c.dim("synced → Windows Security exclusions")),
                     Some(err) => println!("{}", c.dim(&format!("Defender sync: {err}"))),
                 }
             }

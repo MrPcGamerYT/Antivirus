@@ -582,8 +582,7 @@ fn save_at(path: &Path, state: &WscSyncState) -> Result<(), WscError> {
         let _ = std::fs::create_dir_all(dir);
     }
     let text = serde_json::to_string_pretty(state).map_err(|e| WscError::Other(e.to_string()))?;
-    std::fs::write(path, text)
-        .map_err(|e| WscError::Other(format!("{}: {e}", path.display())))
+    std::fs::write(path, text).map_err(|e| WscError::Other(format!("{}: {e}", path.display())))
 }
 
 // --- platform layer -------------------------------------------------------
@@ -717,8 +716,10 @@ fn mode_apply_note(mode: SyncMode) -> String {
     let elevated = is_elevated();
     match (mode, elevated) {
         (SyncMode::PrimaryStandaloneMode, true) => match apply_realtime(true) {
-            Ok(()) => "Defender real-time paused via Set-MpPreference -DisableRealtimeMonitoring $true"
-                .to_string(),
+            Ok(()) => {
+                "Defender real-time paused via Set-MpPreference -DisableRealtimeMonitoring $true"
+                    .to_string()
+            }
             Err(e) => format!("mode saved; Defender pause failed: {e}"),
         },
         (SyncMode::PrimaryStandaloneMode, false) => {
@@ -826,7 +827,10 @@ pub fn remove_defender_exclusion(path: &str) -> Result<String, WscError> {
 
 /// Resolve a trust action's file path — explicit path context → registry
 /// event's process → the active card's path — and whitelist it.
-pub fn sync_action(action: crate::custom_notify::CardAction, context: &str) -> Option<DefenderExclusion> {
+pub fn sync_action(
+    action: crate::custom_notify::CardAction,
+    context: &str,
+) -> Option<DefenderExclusion> {
     sync_action_at(&state_path(), action, context, "trust")
 }
 
@@ -852,14 +856,11 @@ fn register_paths(paths: &[String], source: &str) -> Vec<DefenderExclusion> {
 
 fn looks_like_path(value: &str) -> bool {
     let value = value.trim();
-    !value.is_empty() && (value.contains(':') || value.starts_with('/') || value.starts_with("\\\\"))
+    !value.is_empty()
+        && (value.contains(':') || value.starts_with('/') || value.starts_with("\\\\"))
 }
 
-fn sync_path_at(
-    state: &Path,
-    path: &str,
-    source: &str,
-) -> Result<DefenderExclusion, WscError> {
+fn sync_path_at(state: &Path, path: &str, source: &str) -> Result<DefenderExclusion, WscError> {
     let target = path.trim();
     if target.is_empty() {
         return Err(WscError::Other("empty path".to_string()));
@@ -912,11 +913,7 @@ fn sync_active_card_at(state: &Path, source: &str) -> Option<DefenderExclusion> 
     sync_path_at(state, path, source).ok()
 }
 
-fn register_paths_at(
-    state: &Path,
-    paths: &[String],
-    source: &str,
-) -> Vec<DefenderExclusion> {
+fn register_paths_at(state: &Path, paths: &[String], source: &str) -> Vec<DefenderExclusion> {
     paths
         .iter()
         .filter_map(|p| sync_path_at(state, p, source).ok())
@@ -1063,7 +1060,11 @@ mod sync_tests {
         let state = load_at(&path);
         assert!(state.exclusions.iter().any(|e| e.source == "restore"));
         assert_eq!(
-            state.exclusions.iter().filter(|e| e.source == "shield").count(),
+            state
+                .exclusions
+                .iter()
+                .filter(|e| e.source == "shield")
+                .count(),
             2
         );
         let _ = std::fs::remove_file(&path);
@@ -1083,9 +1084,13 @@ mod sync_tests {
         set_last_card(&spec);
         let from_card = sync_active_card_at(&path, "trust").expect("card sync");
         assert_eq!(from_card.path, r"C:\Tweaks\tweak.exe");
-        let from_context =
-            sync_action_at(&path, CardAction::TrustOptimizer, r"D:\app\setup.exe", "trust")
-                .expect("context sync");
+        let from_context = sync_action_at(
+            &path,
+            CardAction::TrustOptimizer,
+            r"D:\app\setup.exe",
+            "trust",
+        )
+        .expect("context sync");
         assert_eq!(from_context.path, r"D:\app\setup.exe");
         let _ = std::fs::remove_file(&path);
     }

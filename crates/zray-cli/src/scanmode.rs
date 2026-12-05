@@ -1032,15 +1032,11 @@ pub fn apply_actions(actions: &[PendingAction], report: &ScanReport, path: &Path
                     }
                 }
                 // Phase 5: bridge the trusted file into Windows Security.
-                if let Ok(entry) = zray_realtime::wsc::sync_trust_path(
-                    &path.display().to_string(),
-                    "trust",
-                ) {
+                if let Ok(entry) =
+                    zray_realtime::wsc::sync_trust_path(&path.display().to_string(), "trust")
+                {
                     match entry.error {
-                        None => println!(
-                            "  synced → Windows Security exclusions ({})",
-                            entry.path
-                        ),
+                        None => println!("  synced → Windows Security exclusions ({})", entry.path),
                         Some(err) => eprintln!("  Windows Security sync failed: {err}"),
                     }
                 }
