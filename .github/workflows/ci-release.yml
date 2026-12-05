@@ -120,7 +120,7 @@ jobs:
         shell: bash
         run: |
           choco install nsis -y --no-progress
-          makensis installer/zray-installer.nsi
+          "/c/Program Files (NSIS)/makensis.exe" installer/zray-installer.nsi
           mkdir -p dist
           cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
 
