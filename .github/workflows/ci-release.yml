@@ -129,7 +129,11 @@ jobs:
             exit 1
           fi
           echo "using $MAKENSIS (choco_rc=$RC)"
-          "$MAKENSIS" installer/zray-installer.nsi
+          "$MAKENSIS" installer/zray-installer.nsi > /tmp/nsis.out 2>&1 || {
+            TAIL=$(tail -c 1500 /tmp/nsis.out | tr '\n' '~')
+            echo "::error::makensis failed: $TAIL"
+            exit 1
+          }
           mkdir -p dist
           cp installer/ZRay-Setup-*.exe dist/ZRay-Setup-x86_64.exe
 

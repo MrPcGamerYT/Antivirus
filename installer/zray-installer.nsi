@@ -55,7 +55,6 @@ SetCompressor /SOLID lzma
 !define MUI_INSTFILESPAGES_COLORS "000000|FFFFFF"
 
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_STARTMENU "Application" $StartMenuFolder
 !insertmacro MUI_PAGE_INSTFILES
