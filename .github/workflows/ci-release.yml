@@ -41,7 +41,11 @@ jobs:
         run: cargo check --workspace --all-targets
 
       - name: cargo test (workspace)
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace 2>&1 | tee /tmp/cargo-test.out || {
+            { echo '```'; echo 'cargo test output (tail):'; tail -n 200 /tmp/cargo-test.out; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
 
       - name: Z-Ray test-verdicts (12/12)
         run: cargo run --quiet -p zray-cli -- test-verdicts
