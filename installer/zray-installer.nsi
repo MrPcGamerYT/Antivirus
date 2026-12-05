@@ -54,6 +54,8 @@ SetCompressor /SOLID lzma
 ; Dark-ish brand colors
 !define MUI_INSTFILESPAGES_COLORS "000000|FFFFFF"
 
+Var StartMenuFolder
+
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_STARTMENU "Application" $StartMenuFolder
@@ -66,7 +68,6 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
-Var StartMenuFolder
 
 Section "Z-Ray (required)" SEC_MAIN
   SectionIn RO
@@ -85,24 +86,24 @@ Section "Z-Ray (required)" SEC_MAIN
   ; --- Context menu: Scan with Z-Ray (files + folders) --------------
   WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "" "🛡️ Scan with Z-Ray X-Ray"
   WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_MENU}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "" "🛡️ Scan with Z-Ray X-Ray"
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
 
   ; Archive associations (.zip/.7z/.rar) get the X-Ray menu too
   WriteRegStr HKCR ".zip\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".zip\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".zip\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".zip\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR ".7z\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".7z\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".7z\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".7z\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
   WriteRegStr HKCR ".rar\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
   WriteRegStr HKCR ".rar\shell\ZRay" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
-  WriteRegStr HKCR ".rar\shell\ZRay\command" "" "\"$INSTDIR\${PRODUCT_EXE}\" scan --context-scan \"%1\""
+  WriteRegStr HKCR ".rar\shell\ZRay\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
 
   ; Auto-start the Z-Pulse tray shield at logon (all users)
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" "\"$INSTDIR\${PRODUCT_EXE}\" tray"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" '"$INSTDIR\${PRODUCT_EXE}" tray'
 
   ; --- Uninstaller + Add/Remove Programs entry ----------------------------
   WriteUninstaller "$INSTDIR\uninstall.exe"
