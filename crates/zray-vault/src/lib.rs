@@ -136,7 +136,11 @@ fn now_iso8601() -> String {
     // Howard Hinnant's civil-from-days algorithm
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);
-    let (h, m, s) = (secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60);
+    let (h, m, s) = (
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60,
+        secs_of_day % 60,
+    );
 
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -261,8 +265,9 @@ fn terminate_locking_processes(target: &Path) {
             if Process32FirstW(snap, &mut entry).is_ok() {
                 loop {
                     let exe = String::from_utf16_lossy(&entry.szExeFile);
-                    if exe.eq_ignore_ascii_case(&canonical.file_name().unwrap_or_default().to_string_lossy())
-                    {
+                    if exe.eq_ignore_ascii_case(
+                        &canonical.file_name().unwrap_or_default().to_string_lossy(),
+                    ) {
                         // Check full image path before killing
                         let pid = entry.th32ProcessID;
                         if let Ok(handle) =
@@ -283,9 +288,7 @@ fn terminate_locking_processes(target: &Path) {
                             };
                             let _ = CloseHandle(handle);
                             if full == target_str {
-                                if let Ok(h2) =
-                                    OpenProcess(PROCESS_TERMINATE, FALSE, pid)
-                                {
+                                if let Ok(h2) = OpenProcess(PROCESS_TERMINATE, FALSE, pid) {
                                     let _ = TerminateProcess(h2, 1);
                                     let _ = CloseHandle(h2);
                                 }
@@ -370,9 +373,7 @@ impl Vault {
                 .map_err(|e| io_err(&locked, e))?;
             size += n as u64;
         }
-        locked_file
-            .sync_all()
-            .map_err(|e| io_err(&locked, e))?;
+        locked_file.sync_all().map_err(|e| io_err(&locked, e))?;
         harden_path(&locked, false);
 
         // 3) Write companion metadata.
@@ -548,7 +549,8 @@ impl Vault {
             let mut remaining = len;
             while remaining > 0 {
                 let chunk = remaining.min(zeros.len() as u64) as usize;
-                f.write_all(&zeros[..chunk]).map_err(|e| io_err(&locked, e))?;
+                f.write_all(&zeros[..chunk])
+                    .map_err(|e| io_err(&locked, e))?;
                 remaining -= chunk as u64;
             }
             f.sync_all().map_err(|e| io_err(&locked, e))?;
@@ -673,10 +675,8 @@ mod tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "zray-vault-test-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("zray-vault-test-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

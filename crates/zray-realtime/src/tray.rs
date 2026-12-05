@@ -40,11 +40,13 @@ impl TrayState {
     /// Spec-mandated tooltip text (`threats` = current alert count).
     pub fn tooltip(self, threats: usize) -> String {
         match self {
-            TrayState::IdleProtected => format!(
-                "Z-Ray (Z-Pulse Shield): Protected · Zero Lag ({threats} Threats)"
-            ),
+            TrayState::IdleProtected => {
+                format!("Z-Ray (Z-Pulse Shield): Protected · Zero Lag ({threats} Threats)")
+            }
             TrayState::Scanning => "Z-Ray: Scanning in memory...".to_string(),
-            TrayState::ThreatAlert => "Z-Ray: ⚡ THREAT INTERCEPTED — click for details".to_string(),
+            TrayState::ThreatAlert => {
+                "Z-Ray: ⚡ THREAT INTERCEPTED — click for details".to_string()
+            }
             TrayState::NoticeModifier => {
                 "Z-Ray: Notice explained — verified 0% spyware".to_string()
             }
@@ -75,8 +77,8 @@ impl TrayState {
     /// Base RGB of the shield for the current frame (emerald/cyan/red/gold/slate).
     pub fn frame_rgb(self, frame: usize) -> (u8, u8, u8) {
         match self {
-            TrayState::IdleProtected => (16, 185, 129),    // Emerald #10B981
-            TrayState::Scanning => (0, 216, 255),          // Cyan #00D8FF
+            TrayState::IdleProtected => (16, 185, 129), // Emerald #10B981
+            TrayState::Scanning => (0, 216, 255),       // Cyan #00D8FF
             TrayState::ThreatAlert => {
                 if frame % 2 == 0 {
                     (255, 59, 92) // Neon red #FF3B5C
@@ -84,8 +86,8 @@ impl TrayState {
                     (122, 29, 46) // dimmed half of the flash
                 }
             }
-            TrayState::NoticeModifier => (245, 166, 35),   // Gold #F5A623
-            TrayState::ShieldPaused => (100, 116, 139),    // Slate #64748B
+            TrayState::NoticeModifier => (245, 166, 35), // Gold #F5A623
+            TrayState::ShieldPaused => (100, 116, 139),  // Slate #64748B
         }
     }
 
@@ -180,7 +182,10 @@ pub fn menu_items() -> Vec<MenuItem> {
 
 /// Resolve a menu command id.
 pub fn command_for_id(id: u32) -> Option<u32> {
-    menu_items().into_iter().find(|m| !m.separator && m.id == id).map(|m| m.id)
+    menu_items()
+        .into_iter()
+        .find(|m| !m.separator && m.id == id)
+        .map(|m| m.id)
 }
 
 /// Shared control surface between the tray thread and the shield.
@@ -219,7 +224,10 @@ impl PulseControl {
     }
 
     pub fn state(&self) -> TrayState {
-        self.state.lock().map(|g| *g).unwrap_or(TrayState::IdleProtected)
+        self.state
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(TrayState::IdleProtected)
     }
 
     pub fn pause_for(&self, dur: std::time::Duration) {
@@ -404,8 +412,13 @@ mod win {
         ) -> isize;
         fn SetTextColor(hdc: isize, color: u32) -> u32;
         fn SetBkMode(hdc: isize, mode: i32) -> i32;
-        fn DrawTextW(hdc: isize, text: *const u16, count: i32, rect: *mut RectW, format: u32)
-            -> i32;
+        fn DrawTextW(
+            hdc: isize,
+            text: *const u16,
+            count: i32,
+            rect: *mut RectW,
+            format: u32,
+        ) -> i32;
         fn SelectObject(hdc: isize, obj: isize) -> isize;
         fn DeleteObject(obj: isize) -> i32;
     }
@@ -414,8 +427,7 @@ mod win {
     extern "system" {
         fn CreateCompatibleDC(hdc: isize) -> isize;
         fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> isize;
-        fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, bits_data: *const c_void)
-            -> isize;
+        fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, bits_data: *const c_void) -> isize;
         fn CreateSolidBrush(color: u32) -> isize;
         fn CreatePen(style: i32, width: i32, color: u32) -> isize;
         fn DeleteDC(hdc: isize) -> i32;
@@ -822,7 +834,9 @@ mod win {
             let tip = TrayState::IdleProtected.tooltip(0);
             let mut d = make_data(hwnd, icon, &tip);
             if !push_icon(&mut d, NIM_ADD) {
-                return Err(TrayError::Internal("Shell_NotifyIconW(NIM_ADD) failed".into()));
+                return Err(TrayError::Internal(
+                    "Shell_NotifyIconW(NIM_ADD) failed".into(),
+                ));
             }
 
             // 50 ms base tick; per-state periods are enforced in WM_TIMER.
@@ -892,7 +906,9 @@ mod tests {
         assert!(labels.iter().any(|l| l.contains("Pause 15m")));
         assert!(labels.iter().any(|l| l.contains("Pause 1h")));
         assert!(labels.iter().any(|l| l.contains("Resume")));
-        assert!(labels.iter().any(|l| l.contains("Test Custom Z-Ray Notification")));
+        assert!(labels
+            .iter()
+            .any(|l| l.contains("Test Custom Z-Ray Notification")));
         assert!(labels.iter().any(|l| l.contains("Open Quarantine Vault")));
         assert_eq!(*labels.last().unwrap(), "❌ Exit Z-Ray");
         // Two separators (after Scan File, after Open Vault)
@@ -913,7 +929,10 @@ mod tests {
         assert_eq!(c.state(), TrayState::ShieldPaused);
         std::thread::sleep(std::time::Duration::from_millis(30));
         c.poll_auto_resume();
-        assert!(!c.paused.load(Ordering::Relaxed), "timed pause auto-resumes");
+        assert!(
+            !c.paused.load(Ordering::Relaxed),
+            "timed pause auto-resumes"
+        );
         assert_eq!(c.state(), TrayState::IdleProtected);
         c.resume();
         assert!(!c.exit.load(Ordering::Relaxed));

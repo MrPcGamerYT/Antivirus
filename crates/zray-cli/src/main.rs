@@ -16,10 +16,10 @@ mod scanmode;
 mod updater;
 
 use clap::{Parser, Subcommand};
-use std::sync::Arc;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use zray_engine::report::{ScanReport, ThreatVerdict};
 use zray_realtime::custom_notify;
@@ -254,10 +254,7 @@ fn print_report(c: &Colors, r: &ScanReport) {
             sm.script_type, sm.decoded_base64_layers, sm.deobfuscated_fragments
         );
     }
-    println!(
-        "  scanned in  : {}µs\n",
-        r.scan_duration_microseconds
-    );
+    println!("  scanned in  : {}µs\n", r.scan_duration_microseconds);
 }
 
 #[derive(Default)]
@@ -298,10 +295,7 @@ impl Tally {
             parts.push(c.green(&format!("{} clean", self.clean)));
         }
         if self.clean_opensource > 0 {
-            parts.push(c.green(&format!(
-                "{} open-source",
-                self.clean_opensource
-            )));
+            parts.push(c.green(&format!("{} open-source", self.clean_opensource)));
         }
         if self.notices > 0 {
             parts.push(c.yellow(&format!("{} notice(s)", self.notices)));
@@ -332,16 +326,11 @@ fn collect_files(root: &Path) -> Vec<PathBuf> {
     for entry in walkdir::WalkDir::new(root)
         .into_iter()
         .filter_entry(|e| {
-            !(e.file_type().is_dir()
-                && e.file_name()
-                    .to_str()
-                    .is_some_and(is_skippable_dir))
+            !(e.file_type().is_dir() && e.file_name().to_str().is_some_and(is_skippable_dir))
         })
         .flatten()
     {
-        if entry.file_type().is_file()
-            && !zray_realtime::process::is_self_image(entry.path())
-        {
+        if entry.file_type().is_file() && !zray_realtime::process::is_self_image(entry.path()) {
             out.push(entry.path().to_path_buf());
         }
     }
@@ -465,8 +454,7 @@ fn cmd_scan_memory(json: bool) -> i32 {
             worst = r.verdict;
         }
         let interesting = r.verdict != ThreatVerdict::Clean
-            || r
-                .findings
+            || r.findings
                 .iter()
                 .any(|f| !f.contains("could not scan") && !f.contains("unavailable"));
         if !interesting {
@@ -501,12 +489,7 @@ fn cmd_scan_memory(json: bool) -> i32 {
     }
 }
 
-fn cmd_shield(
-    paths: Vec<PathBuf>,
-    report_only: bool,
-    debounce_ms: u64,
-    interval_ms: u64,
-) -> i32 {
+fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval_ms: u64) -> i32 {
     let c = Colors::detect();
     let paths = if paths.is_empty() {
         vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]
@@ -526,12 +509,19 @@ fn cmd_shield(
     for p in &paths {
         println!("  watching  : {}", p.display());
     }
-    println!("  mode      : {}", if report_only { "report-only (no auto-quarantine)" } else { "auto-quarantine" });
-    println!("  wsc       : {}", zray_realtime::wsc::coexistence_summary());
     println!(
-        "{}",
-        c.dim("press Ctrl+C to stop")
+        "  mode      : {}",
+        if report_only {
+            "report-only (no auto-quarantine)"
+        } else {
+            "auto-quarantine"
+        }
     );
+    println!(
+        "  wsc       : {}",
+        zray_realtime::wsc::coexistence_summary()
+    );
+    println!("{}", c.dim("press Ctrl+C to stop"));
 
     static SHUTDOWN: AtomicBool = AtomicBool::new(false);
     #[cfg(unix)]
@@ -563,11 +553,7 @@ fn cmd_shield(
             summary,
         } => {
             threats_h.fetch_add(1, Ordering::Relaxed);
-            println!(
-                "{} {}",
-                color_h.red("[THREAT]"),
-                path.display()
-            );
+            println!("{} {}", color_h.red("[THREAT]"), path.display());
             println!("          {summary}");
             println!("          quarantined as {quarantine_id}");
             let _ = custom_notify::notify_threat(&path, &summary, &quarantine_id);
@@ -577,7 +563,12 @@ fn cmd_shield(
             verdict,
             summary,
         } => {
-            println!("{} {} — {}", color_h.yellow("[NOTICE]"), path.display(), verdict.label());
+            println!(
+                "{} {} — {}",
+                color_h.yellow("[NOTICE]"),
+                path.display(),
+                verdict.label()
+            );
             println!("          {summary}");
             let _ = custom_notify::notify_notice(&path, verdict, &summary);
         }
@@ -639,10 +630,7 @@ fn cmd_shield(
                     );
                 }
                 CardAction::OpenFull => {
-                    println!(
-                        "{} opening Z-Ray dashboard…",
-                        color.cyan("[hud]")
-                    );
+                    println!("{} opening Z-Ray dashboard…", color.cyan("[hud]"));
                 }
             }
         }
@@ -776,7 +764,11 @@ fn cmd_test_verdicts() -> i32 {
         if !r.pass {
             failures += 1;
         }
-        let badge = if r.pass { c.green("PASS") } else { c.red("FAIL") };
+        let badge = if r.pass {
+            c.green("PASS")
+        } else {
+            c.red("FAIL")
+        };
         println!("[{badge}] {}", r.name);
         println!("        got: {}", verdict_line(&c, r.got));
         if !r.pass {
@@ -1006,11 +998,7 @@ fn cmd_quarantine_restore(id: &str) -> i32 {
     let c = Colors::detect();
     match zray_vault::restore_file(id) {
         Ok(path) => {
-            println!(
-                "{} restored {}",
-                c.green("✓"),
-                path.display()
-            );
+            println!("{} restored {}", c.green("✓"), path.display());
             println!(
                 "{}",
                 c.dim("its Blake3 hash is whitelisted — the shield will not re-scan it")
@@ -1028,10 +1016,7 @@ fn cmd_quarantine_delete(id: &str) -> i32 {
     let c = Colors::detect();
     match zray_vault::purge_file(id) {
         Ok(()) => {
-            println!(
-                "{} shredded and deleted {id}",
-                c.green("✓")
-            );
+            println!("{} shredded and deleted {id}", c.green("✓"));
             0
         }
         Err(e) => {
@@ -1055,7 +1040,10 @@ fn default_all_root() -> PathBuf {
 }
 
 fn print_outcome_summary(c: &Colors, outcome: &scanmode::ScanOutcome) {
-    println!("── {} ──", c.bold(&format!("{} scan summary", outcome.mode)));
+    println!(
+        "── {} ──",
+        c.bold(&format!("{} scan summary", outcome.mode))
+    );
     println!(
         "  {} files in {:.1}s ({:.0}/s) · cache hits {} · threats {} · notices {} · clean {}{}",
         outcome.files_scanned,
@@ -1069,7 +1057,11 @@ fn print_outcome_summary(c: &Colors, outcome: &scanmode::ScanOutcome) {
         outcome.threats_found,
         outcome.notices_found,
         outcome.clean_found,
-        if outcome.cancelled { " · CANCELLED" } else { "" }
+        if outcome.cancelled {
+            " · CANCELLED"
+        } else {
+            ""
+        }
     );
     if !outcome.findings.is_empty() {
         println!("  {}", c.red("findings:"));
@@ -1113,11 +1105,7 @@ fn cmd_smart(json: bool, quiet: bool) -> i32 {
 fn cmd_all(root: PathBuf, json: bool, quiet: bool) -> i32 {
     let c = Colors::detect();
     if !json && !quiet {
-        println!(
-            "{} {}",
-            c.bold("🌐 Z-Ray All Scan"),
-            root.display()
-        );
+        println!("{} {}", c.bold("🌐 Z-Ray All Scan"), root.display());
     }
     let job = match scanmode::start_all(root) {
         Ok(j) => j,
@@ -1185,8 +1173,7 @@ fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
                 .max_by_key(|r| match r.verdict {
                     ThreatVerdict::MaliciousThreat => 5,
                     ThreatVerdict::SuspiciousPacked => 4,
-                    ThreatVerdict::NoticeUnlicensedApp
-                    | ThreatVerdict::NoticeSystemOptimizer => 3,
+                    ThreatVerdict::NoticeUnlicensedApp | ThreatVerdict::NoticeSystemOptimizer => 3,
                     ThreatVerdict::CleanOpenSource => 2,
                     ThreatVerdict::Clean => 1,
                 })

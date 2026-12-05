@@ -243,12 +243,7 @@ impl ScanCache {
     }
 
     /// Whitelist a restored file so the shield will not re-quarantine it.
-    pub fn whitelist_restored(
-        &mut self,
-        partial_hash: &str,
-        blake3_full: &str,
-        file_size: u64,
-    ) {
+    pub fn whitelist_restored(&mut self, partial_hash: &str, blake3_full: &str, file_size: u64) {
         self.whitelist.insert(
             partial_hash.to_string(),
             WhitelistEntry {
@@ -274,9 +269,7 @@ impl ScanCache {
                  re-quarantined.",
                 entry.blake3_full
             ),
-            detected_behaviors: vec![
-                "Whitelisted by user restore (zray-cache)".to_string(),
-            ],
+            detected_behaviors: vec!["Whitelisted by user restore (zray-cache)".to_string()],
             matched_profiles: Vec::new(),
             network_indicators: Vec::new(),
             pe_metadata: None,
@@ -356,14 +349,10 @@ pub fn default_disk_path() -> PathBuf {
     {
         // Spec: cache & config live in %LOCALAPPDATA%\ZRay
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(local)
-                .join("ZRay")
-                .join("zray.cache.json");
+            return PathBuf::from(local).join("ZRay").join("zray.cache.json");
         }
         if let Ok(pd) = std::env::var("PROGRAMDATA") {
-            return PathBuf::from(pd)
-                .join("ZRay")
-                .join("zray.cache.json");
+            return PathBuf::from(pd).join("ZRay").join("zray.cache.json");
         }
     }
     // Spec: ~/.cache/zray on unix (XDG_CACHE_HOME aware)
@@ -417,10 +406,9 @@ pub fn scan_with_cache(path: &Path) -> std::result::Result<ScanReport, CacheErro
     // 3) Fresh scan through the engine.
     let report = zray_engine::scan_file(path).map_err(|e| match e {
         zray_engine::error::EngineError::Io { path, source } => CacheError::Io { path, source },
-        zray_engine::error::EngineError::MemoryMap { path, source } => CacheError::Io {
-            path,
-            source,
-        },
+        zray_engine::error::EngineError::MemoryMap { path, source } => {
+            CacheError::Io { path, source }
+        }
         zray_engine::error::EngineError::NotRegularFile(p) => CacheError::Io {
             path: p,
             source: std::io::Error::from(std::io::ErrorKind::InvalidInput),

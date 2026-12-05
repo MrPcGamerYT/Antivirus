@@ -87,8 +87,8 @@ impl Huffman {
             counts[l as usize] += 1;
         }
         counts[0] = 0; // unused lengths carry no codes
-        // Check over-subscription / incomplete tree is tolerated for the
-        // distance tree (single-symbol edge case); oversubscription errors.
+                       // Check over-subscription / incomplete tree is tolerated for the
+                       // distance tree (single-symbol edge case); oversubscription errors.
         let mut left = 1i32;
         for len in 1..16 {
             left <<= 1;
@@ -167,7 +167,8 @@ fn fixed_dist() -> Huffman {
 /// `max_output` bytes (zip-bomb shield).
 pub fn inflate(data: &[u8], max_output: usize) -> Result<Vec<u8>, InflError> {
     let mut br = BitReader::new(data);
-    let mut out: Vec<u8> = Vec::with_capacity(data.len().saturating_mul(3).min(max_output).min(4096));
+    let mut out: Vec<u8> =
+        Vec::with_capacity(data.len().saturating_mul(3).min(max_output).min(4096));
 
     loop {
         let bfinal = br.read_bit()?;
@@ -294,14 +295,12 @@ fn inflate_block(
         if li >= LENGTH_BASE.len() {
             return Err(InflError::InvalidCode);
         }
-        let length =
-            LENGTH_BASE[li] as usize + br.read_bits(LENGTH_EXTRA[li] as u32)? as usize;
+        let length = LENGTH_BASE[li] as usize + br.read_bits(LENGTH_EXTRA[li] as u32)? as usize;
         let dsym = dist.decode(br)? as usize;
         if dsym >= DIST_BASE.len() {
             return Err(InflError::InvalidCode);
         }
-        let distance =
-            DIST_BASE[dsym] as usize + br.read_bits(DIST_EXTRA[dsym] as u32)? as usize;
+        let distance = DIST_BASE[dsym] as usize + br.read_bits(DIST_EXTRA[dsym] as u32)? as usize;
         if distance > out.len() {
             return Err(InflError::InvalidCode);
         }
@@ -398,6 +397,9 @@ mod tests {
     #[test]
     fn truncated_stream_errors() {
         let err = inflate(&[0x01, 0x05], 1024).unwrap_err();
-        assert!(matches!(err, InflError::Truncated | InflError::InvalidBlock));
+        assert!(matches!(
+            err,
+            InflError::Truncated | InflError::InvalidBlock
+        ));
     }
 }

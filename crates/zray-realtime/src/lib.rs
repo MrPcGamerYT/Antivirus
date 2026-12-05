@@ -41,15 +41,9 @@ pub enum ShieldError {
 #[derive(Debug, Clone)]
 pub enum ShieldEvent {
     /// A file was created, modified, or removed on disk.
-    FileSystem {
-        path: PathBuf,
-        kind: &'static str,
-    },
+    FileSystem { path: PathBuf, kind: &'static str },
     /// A file finished scanning.
-    Scanned {
-        path: PathBuf,
-        report: ScanReport,
-    },
+    Scanned { path: PathBuf, report: ScanReport },
     /// A confirmed threat was isolated into the quarantine vault.
     ThreatQuarantined {
         path: PathBuf,
@@ -131,7 +125,6 @@ impl ShieldHandle {
         Arc::clone(&self.paused)
     }
 
-
     /// Stop the shield and wait for both threads to finish.
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -160,7 +153,9 @@ fn is_ignored(path: &std::path::Path, cfg: &ShieldConfig) -> bool {
     }
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
-        cfg.ignore_dir_names.iter().any(|ig| s.contains(ig.as_str()))
+        cfg.ignore_dir_names
+            .iter()
+            .any(|ig| s.contains(ig.as_str()))
     })
 }
 
@@ -242,8 +237,7 @@ fn handle_canary_trip<F: Fn(ShieldEvent)>(canary: &std::path::Path, on_event: &F
     let quarantine_id = if canary.exists() {
         match std::fs::read(canary) {
             Ok(bytes) => {
-                let mut report =
-                    zray_engine::scan_bytes(Some(canary.to_path_buf()), &bytes);
+                let mut report = zray_engine::scan_bytes(Some(canary.to_path_buf()), &bytes);
                 report.verdict = ThreatVerdict::MaliciousThreat;
                 report.exact_cause_summary = cause.clone();
                 match zray_vault::isolate_file(canary, &report) {
@@ -278,9 +272,7 @@ where
     F: Fn(ShieldEvent) + Send + 'static,
 {
     if cfg.paths.is_empty() {
-        return Err(ShieldError::Internal(
-            "no watch paths provided".to_string(),
-        ));
+        return Err(ShieldError::Internal("no watch paths provided".to_string()));
     }
     for p in &cfg.paths {
         if !p.exists() {
@@ -335,7 +327,10 @@ where
                                 notify::EventKind::Any => "changed",
                                 _ => continue,
                             };
-                            if event_tx.send(ShieldEvent::FileSystem { path, kind }).is_err() {
+                            if event_tx
+                                .send(ShieldEvent::FileSystem { path, kind })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -366,8 +361,8 @@ where
 
                 // Debounced receive: coalesce bursts (copy operations, builds).
                 let remember = |pending: &mut HashMap<PathBuf, &'static str>,
-                                    path: PathBuf,
-                                    kind: &'static str| {
+                                path: PathBuf,
+                                kind: &'static str| {
                     // A later "created" must not mask an earlier "modified"
                     // (fs::write emits Create+Modify for one path).
                     match pending.get(&path) {
@@ -412,8 +407,7 @@ where
                 }
                 last_batch = Instant::now();
 
-                let batch: Vec<(PathBuf, &'static str)> =
-                    pending.drain().collect();
+                let batch: Vec<(PathBuf, &'static str)> = pending.drain().collect();
                 for (path, kind) in batch.into_iter().take(cfg.max_files_per_batch) {
                     if scan_stop.load(Ordering::Relaxed) {
                         break;

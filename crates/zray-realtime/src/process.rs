@@ -109,10 +109,9 @@ fn scan_into(report: &mut ProcessReport, path: &Path) {
             }
         }
         Err(e) => {
-            report.findings.push(format!(
-                "could not scan {}: {e}",
-                path.display()
-            ));
+            report
+                .findings
+                .push(format!("could not scan {}: {e}", path.display()));
         }
     }
 }
@@ -222,9 +221,9 @@ mod unix_impl {
                 Err(_) => {
                     // Kernel thread or permission denied: note and continue.
                     if entry.path().join("exe").exists() {
-                        report.findings.push(
-                            "executable image unreadable (permission denied)".to_string(),
-                        );
+                        report
+                            .findings
+                            .push("executable image unreadable (permission denied)".to_string());
                     }
                 }
             }
@@ -372,8 +371,7 @@ mod windows_impl {
                             );
                         }
                         count += 1;
-                        if count >= MAX_MODULES || Module32NextW(mod_snap, &mut mentry).is_err()
-                        {
+                        if count >= MAX_MODULES || Module32NextW(mod_snap, &mut mentry).is_err() {
                             break;
                         }
                     }
@@ -381,18 +379,18 @@ mod windows_impl {
                 let _ = CloseHandle(mod_snap);
             }
             _ => {
-                report.findings.push(
-                    "module list unavailable (system/protected process)".into(),
-                );
+                report
+                    .findings
+                    .push("module list unavailable (system/protected process)".into());
             }
         }
 
         // --- Unbacked executable private memory (injection indicator) -----
         let access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
         let Ok(handle) = OpenProcess(access, windows::Win32::Foundation::FALSE, pid) else {
-            report.findings.push(
-                "memory inspection unavailable (insufficient rights)".into(),
-            );
+            report
+                .findings
+                .push("memory inspection unavailable (insufficient rights)".into());
             return;
         };
 

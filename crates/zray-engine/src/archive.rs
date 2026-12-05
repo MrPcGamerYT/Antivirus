@@ -35,16 +35,7 @@ fn worst_of<'a>(verdicts: impl IntoIterator<Item = &'a ThreatVerdict>) -> Option
 /// Passwords commonly used by malware distributors on "password protected"
 /// sample drops. Tried in order against ZipCrypto archives.
 pub const COMMON_PASSWORDS: &[&str] = &[
-    "infected",
-    "1234",
-    "123456",
-    "password",
-    "pass",
-    "virus",
-    "patch",
-    "crack",
-    "2025",
-    "2026",
+    "infected", "1234", "123456", "password", "pass", "virus", "patch", "crack", "2025", "2026",
 ];
 
 const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
@@ -131,7 +122,11 @@ fn entry_report(
 }
 
 /// Run the X-Ray. Returns `None` when `bytes` is not an archive.
-pub fn scan_archive(archive_name: &str, bytes: &[u8], path: Option<&std::path::Path>) -> Option<ArchiveScan> {
+pub fn scan_archive(
+    archive_name: &str,
+    bytes: &[u8],
+    path: Option<&std::path::Path>,
+) -> Option<ArchiveScan> {
     let format = detect_format(bytes, path)?;
     if bytes.len() > MAX_ARCHIVE_BYTES {
         let cause = format!(
@@ -180,8 +175,7 @@ struct ZipEntry {
 }
 
 fn u16le(b: &[u8], at: usize) -> Option<u16> {
-    b.get(at..at + 2)
-        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+    b.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn u32le(b: &[u8], at: usize) -> Option<u32> {
@@ -219,15 +213,33 @@ fn parse_central_dir(bytes: &[u8], cd_off: u32, cd_size: u32, expected: u16) -> 
         if &bytes[pos..pos + 4] != b"PK\x01\x02" {
             break;
         }
-        let Some(flags) = u16le(bytes, pos + 8) else { break };
-        let Some(method) = u16le(bytes, pos + 10) else { break };
-        let Some(mtime) = u16le(bytes, pos + 12) else { break };
-        let Some(compressed) = u32le(bytes, pos + 20) else { break };
-        let Some(uncompressed) = u32le(bytes, pos + 24) else { break };
-        let Some(nlen) = u16le(bytes, pos + 28) else { break };
-        let Some(elen) = u16le(bytes, pos + 30) else { break };
-        let Some(clen) = u16le(bytes, pos + 32) else { break };
-        let Some(local_offset) = u32le(bytes, pos + 42) else { break };
+        let Some(flags) = u16le(bytes, pos + 8) else {
+            break;
+        };
+        let Some(method) = u16le(bytes, pos + 10) else {
+            break;
+        };
+        let Some(mtime) = u16le(bytes, pos + 12) else {
+            break;
+        };
+        let Some(compressed) = u32le(bytes, pos + 20) else {
+            break;
+        };
+        let Some(uncompressed) = u32le(bytes, pos + 24) else {
+            break;
+        };
+        let Some(nlen) = u16le(bytes, pos + 28) else {
+            break;
+        };
+        let Some(elen) = u16le(bytes, pos + 30) else {
+            break;
+        };
+        let Some(clen) = u16le(bytes, pos + 32) else {
+            break;
+        };
+        let Some(local_offset) = u32le(bytes, pos + 42) else {
+            break;
+        };
         let name_start = pos + 46;
         let name_end = name_start + nlen as usize;
         if name_end > end {
@@ -496,12 +508,26 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                     "AES-256 encrypted (method 99), common passwords cannot be tried \
                      without a full AES key derivation",
                 );
-                reports.push(entry_report(&e.name, e.uncompressed, e.compressed, v, c, None));
+                reports.push(entry_report(
+                    &e.name,
+                    e.uncompressed,
+                    e.compressed,
+                    v,
+                    c,
+                    None,
+                ));
                 continue;
             }
             if raw.len() < 13 {
                 let (v, c) = opaque_entry_verdict(true, "encryption header truncated");
-                reports.push(entry_report(&e.name, e.uncompressed, e.compressed, v, c, None));
+                reports.push(entry_report(
+                    &e.name,
+                    e.uncompressed,
+                    e.compressed,
+                    v,
+                    c,
+                    None,
+                ));
                 continue;
             }
             passwords_tried += COMMON_PASSWORDS.len();
@@ -530,7 +556,14 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                     true,
                     "ZipCrypto password not in the common distributor list",
                 );
-                reports.push(entry_report(&e.name, e.uncompressed, e.compressed, v, c, None));
+                reports.push(entry_report(
+                    &e.name,
+                    e.uncompressed,
+                    e.compressed,
+                    v,
+                    c,
+                    None,
+                ));
                 continue;
             };
             if auto_unlocked_with.is_none() {
@@ -539,9 +572,10 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
             let decrypted = attempt.content;
             let expanded = match e.method {
                 0 => decrypted,
-                8 => match inflate(&decrypted, MAX_ENTRY_INFLATE.min(
-                    MAX_TOTAL_INFLATE.saturating_sub(total_inflated),
-                )) {
+                8 => match inflate(
+                    &decrypted,
+                    MAX_ENTRY_INFLATE.min(MAX_TOTAL_INFLATE.saturating_sub(total_inflated)),
+                ) {
                     Ok(v) => v,
                     Err(InflError::OutputLimit) => {
                         let cause = format!(
@@ -572,8 +606,7 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                         });
                     }
                     Err(err) => {
-                        let (v, c) =
-                            opaque_entry_verdict(false, &format!("deflate error: {err}"));
+                        let (v, c) = opaque_entry_verdict(false, &format!("deflate error: {err}"));
                         reports.push(entry_report(
                             &e.name,
                             e.uncompressed,
@@ -590,7 +623,14 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                         true,
                         &format!("unsupported compression method {}", e.method),
                     );
-                    reports.push(entry_report(&e.name, e.uncompressed, e.compressed, v, c, None));
+                    reports.push(entry_report(
+                        &e.name,
+                        e.uncompressed,
+                        e.compressed,
+                        v,
+                        c,
+                        None,
+                    ));
                     continue;
                 }
             };
@@ -599,7 +639,8 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
             match e.method {
                 0 => raw.to_vec(),
                 8 => {
-                    let cap = MAX_ENTRY_INFLATE.min(MAX_TOTAL_INFLATE.saturating_sub(total_inflated));
+                    let cap =
+                        MAX_ENTRY_INFLATE.min(MAX_TOTAL_INFLATE.saturating_sub(total_inflated));
                     match inflate(raw, cap) {
                         Ok(v) => v,
                         Err(InflError::OutputLimit) => {
@@ -652,7 +693,14 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                         false,
                         &format!("unsupported compression method {}", e.method),
                     );
-                    reports.push(entry_report(&e.name, e.uncompressed, e.compressed, v, c, None));
+                    reports.push(entry_report(
+                        &e.name,
+                        e.uncompressed,
+                        e.compressed,
+                        v,
+                        c,
+                        None,
+                    ));
                     continue;
                 }
             }
@@ -670,7 +718,14 @@ fn scan_zip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
         ));
     }
 
-    finish_archive("zip", reports, encrypted_entries, total_unc, passwords_tried, auto_unlocked_with)
+    finish_archive(
+        "zip",
+        reports,
+        encrypted_entries,
+        total_unc,
+        passwords_tried,
+        auto_unlocked_with,
+    )
 }
 
 fn finish_archive(
@@ -688,18 +743,22 @@ fn finish_archive(
         reports.len(),
         if reports.len() == 1 { "y" } else { "ies" },
         match &auto_unlocked_with {
-            Some(p) => format!(
-                ", auto-unlocked with common password \"{p}\" ({passwords_tried} tried)"
-            ),
+            Some(p) =>
+                format!(", auto-unlocked with common password \"{p}\" ({passwords_tried} tried)"),
             None if encrypted_entries > 0 => {
-                format!(" ({encrypted_entries} encrypted entr{} left opaque)", if encrypted_entries == 1 { "y" } else { "ies" })
+                format!(
+                    " ({encrypted_entries} encrypted entr{} left opaque)",
+                    if encrypted_entries == 1 { "y" } else { "ies" }
+                )
             }
             None => String::new(),
         }
     );
     let highlights: Vec<String> = reports
         .iter()
-        .filter(|r| r.verdict != ThreatVerdict::Clean && r.verdict != ThreatVerdict::CleanOpenSource)
+        .filter(|r| {
+            r.verdict != ThreatVerdict::Clean && r.verdict != ThreatVerdict::CleanOpenSource
+        })
         .take(8)
         .map(|r| format!("{} -> [{}] {}", r.name, r.verdict.label(), r.cause))
         .collect();
@@ -797,10 +856,14 @@ fn scan_gzip(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
         Err(_) => return None,
     };
     // .tar.gz: unpacked payload is a tar stream.
-    if inflated.len() >= 512 && (&inflated[257..262.min(inflated.len())] == b"ustar" || looks_like_tar(&inflated)) {
+    if inflated.len() >= 512
+        && (&inflated[257..262.min(inflated.len())] == b"ustar" || looks_like_tar(&inflated))
+    {
         let mut scan = scan_tar(archive_name, &inflated)?;
         scan.report.format = "tar.gz".into();
-        scan.cause = scan.cause.replace("Archive X-Ray (tar)", "Archive X-Ray (tar.gz)");
+        scan.cause = scan
+            .cause
+            .replace("Archive X-Ray (tar)", "Archive X-Ray (tar.gz)");
         return Some(scan);
     }
     // Single-file gzip: scan the inflated member directly.
@@ -839,7 +902,10 @@ fn looks_like_tar(data: &[u8]) -> bool {
     // A tar member name is NUL-padded printable ASCII; size field octal.
     let name = &data[0..100];
     let name_ok = name[0] != 0
-        && name.iter().take(100).all(|&b| b == 0 || (0x20..=0x7E).contains(&b));
+        && name
+            .iter()
+            .take(100)
+            .all(|&b| b == 0 || (0x20..=0x7E).contains(&b));
     let size_field = &data[124..136];
     let size_ok = size_field
         .iter()
@@ -889,14 +955,7 @@ fn scan_tar(archive_name: &str, data: &[u8]) -> Option<ArchiveScan> {
             total_unc += size;
             let content = &data[content_off..content_end];
             let (verdict, cause) = scan_entry_content(archive_name, &name, content);
-            reports.push(entry_report(
-                &name,
-                size,
-                size,
-                verdict,
-                cause,
-                None,
-            ));
+            reports.push(entry_report(&name, size, size, verdict, cause, None));
         }
         let advance = 512 + ((size as usize + 511) / 512) * 512;
         if advance < 512 {
@@ -927,8 +986,7 @@ fn scan_7z(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
 
     // AES-256+SHA-256 coder id = 06 F1 07 01 (present when encrypted).
     let aes_id = [0x06u8, 0xF1, 0x07, 0x01];
-    let encrypted = header.windows(4).any(|w| w == aes_id)
-        || header.first() == Some(&0x17); // kEncodedHeader (compressed/encrypted)
+    let encrypted = header.windows(4).any(|w| w == aes_id) || header.first() == Some(&0x17); // kEncodedHeader (compressed/encrypted)
 
     let (verdict, cause) = scan_entry_content(archive_name, "7z-container", bytes);
     let entry_cause = if encrypted {
@@ -1051,7 +1109,9 @@ fn scan_rar(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                 let end = (content_off as u64 + pack_size).min(bytes.len() as u64) as usize;
                 let content = &bytes[content_off..end];
                 let (verdict, cause) = scan_entry_content(archive_name, &name, content);
-                reports.push(entry_report(&name, unp_size, pack_size, verdict, cause, None));
+                reports.push(entry_report(
+                    &name, unp_size, pack_size, verdict, cause, None,
+                ));
             } else {
                 // Proprietary compressed method: header inspection only.
                 let (v, c) = opaque_entry_verdict(
@@ -1075,14 +1135,7 @@ fn scan_rar(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
         }
         pos += advance;
     }
-    finish_archive(
-        "rar",
-        reports,
-        encrypted_entries,
-        total_unc,
-        0,
-        None,
-    )
+    finish_archive("rar", reports, encrypted_entries, total_unc, 0, None)
 }
 
 fn scan_rar5(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
@@ -1151,7 +1204,9 @@ fn scan_rar5(archive_name: &str, bytes: &[u8]) -> Option<ArchiveScan> {
                     let end = (start as u64 + data_size).min(bytes.len() as u64) as usize;
                     let content = &bytes[start..end];
                     let (verdict, cause) = scan_entry_content(archive_name, &name, content);
-                    reports.push(entry_report(&name, unp_size, data_size, verdict, cause, None));
+                    reports.push(entry_report(
+                        &name, unp_size, data_size, verdict, cause, None,
+                    ));
                 }
                 pos = hend;
                 if data_size > 0 {
@@ -1228,7 +1283,11 @@ pub fn build_zip_with(entries: &[(&str, &[u8])], encrypted: &[(&str, &str)]) -> 
             stream.extend_from_slice(content);
             (zipcrypto_encrypt(pwd, &stream), 0x0001u16, crc)
         } else {
-            (content.to_vec(), 0u16, crc32_update(0xFFFF_FFFF, content) ^ 0xFFFF_FFFF)
+            (
+                content.to_vec(),
+                0u16,
+                crc32_update(0xFFFF_FFFF, content) ^ 0xFFFF_FFFF,
+            )
         };
         let method = 0u16; // stored
         let offset = out.len() as u32;
@@ -1358,7 +1417,6 @@ mod tests {
     use super::*;
     use crate::report::ThreatVerdict;
 
-
     #[test]
     fn stored_zip_roundtrip_scans_entries() {
         let zip = build_zip_store(&[
@@ -1402,7 +1460,11 @@ mod tests {
         let scan = scan_archive("innocent.zip", &bomb, None).expect("zip detected");
         assert_eq!(scan.verdict, ThreatVerdict::MaliciousThreat);
         assert!(scan.report.bomb_detected);
-        assert!(scan.cause.contains("Decompression Bomb"), "cause: {}", scan.cause);
+        assert!(
+            scan.cause.contains("Decompression Bomb"),
+            "cause: {}",
+            scan.cause
+        );
         assert!(scan.cause.contains("payload.bin"));
     }
 

@@ -166,10 +166,7 @@ pub struct AmsiScanner {
 mod amsi_ffi {
     #[link(name = "amsi")]
     extern "system" {
-        pub fn AmsiInitialize(
-            appname: *const u16,
-            amsicontext: *mut *mut std::ffi::c_void,
-        ) -> i32;
+        pub fn AmsiInitialize(appname: *const u16, amsicontext: *mut *mut std::ffi::c_void) -> i32;
         pub fn AmsiUninitialize(amsicontext: *mut std::ffi::c_void);
         pub fn AmsiScanBuffer(
             amsicontext: *mut std::ffi::c_void,
@@ -250,14 +247,14 @@ impl Drop for AmsiScanner {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
-    use windows::core::{BSTR, Interface};
+    use windows::core::{Interface, BSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED, RPC_E_CHANGED_MODE,
     };
     use windows::Win32::System::Wmi::{
-        IWbemClassObject, IWbemEnumClassObject, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
-        WbemLocator,
+        IWbemClassObject, IWbemEnumClassObject, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+        WBEM_FLAG_RETURN_IMMEDIATELY,
     };
 
     pub(super) fn query() -> Result<SecurityCenterStatus, WscError> {
@@ -345,7 +342,8 @@ mod windows_impl {
             .iter()
             .find(|p| {
                 p.display_name.eq_ignore_ascii_case("Windows Defender")
-                    || p.display_name.eq_ignore_ascii_case("Microsoft Defender Antivirus")
+                    || p.display_name
+                        .eq_ignore_ascii_case("Microsoft Defender Antivirus")
             })
             .cloned();
 
@@ -390,9 +388,7 @@ mod windows_impl {
     }
 
     unsafe fn read_string(obj: &IWbemClassObject, field: &str) -> Option<String> {
-        let value = obj
-            .Get(&BSTR::from(field), 0)
-            .ok()?;
+        let value = obj.Get(&BSTR::from(field), 0).ok()?;
         // VARIANT → Display works for VT_BSTR / VT_UI4 alike.
         let s = value.to_string();
         if s.is_empty() || s == "(null)" {

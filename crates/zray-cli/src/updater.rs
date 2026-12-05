@@ -36,7 +36,13 @@ const K: [u32; 64] = [
 /// SHA-256 digest of `data` as lowercase hex.
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
-        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
         0x5be0_cd19,
     ];
     let mut msg = data.to_vec();
@@ -179,9 +185,7 @@ pub fn http_get(url: &str) -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        let script = format!(
-            "(Invoke-WebRequest -UseBasicParsing -Uri '{url}').Content"
-        );
+        let script = format!("(Invoke-WebRequest -UseBasicParsing -Uri '{url}').Content");
         if let Ok(out) = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output()
@@ -408,11 +412,8 @@ pub fn apply() -> Result<String, String> {
     let expected = find_sums_entry(&sums, &asset.name)
         .ok_or_else(|| format!("SHA256SUMS.txt has no entry for {}", asset.name))?;
 
-    let tmp = std::env::temp_dir().join(format!(
-        "zray-update-{}-{}",
-        std::process::id(),
-        asset.name
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("zray-update-{}-{}", std::process::id(), asset.name));
     download_to(&asset.url, &tmp)?;
     let bytes = std::fs::read(&tmp).map_err(|e| format!("cannot read download: {e}"))?;
     if !verify_sha256(&bytes, &expected) {
@@ -586,5 +587,4 @@ mod tests {
         #[cfg(all(not(windows), target_os = "linux"))]
         assert_eq!(name, "zray-linux-x86_64");
     }
-
 }

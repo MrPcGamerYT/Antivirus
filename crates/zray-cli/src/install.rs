@@ -61,9 +61,7 @@ fn can_write_dir(dir: &Path) -> bool {
 
 #[cfg(not(windows))]
 fn target_dir(_elevated_hint: bool) -> Result<(PathBuf, bool), String> {
-    let bin = dirs_home()
-        .join(".local")
-        .join("bin");
+    let bin = dirs_home().join(".local").join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
     Ok((bin, true))
 }
@@ -99,7 +97,8 @@ pub fn install() -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&installed_exe, std::fs::Permissions::from_mode(0o755));
+            let _ =
+                std::fs::set_permissions(&installed_exe, std::fs::Permissions::from_mode(0o755));
         }
     }
     println!("✓ binary      : {}", installed_exe.display());
@@ -239,7 +238,11 @@ fn add_user_path(dir: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .find(|l| l.contains("REG_"))
-                .and_then(|l| l.split("REG_EXPAND_SZ").nth(1).or_else(|| l.split("REG_SZ").nth(1)))
+                .and_then(|l| {
+                    l.split("REG_EXPAND_SZ")
+                        .nth(1)
+                        .or_else(|| l.split("REG_SZ").nth(1))
+                })
                 .map(|s| s.trim().to_string())
         })
         .unwrap_or_default();
@@ -272,7 +275,10 @@ fn add_user_path(dir: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn unix_post_install(dir: &Path, installed_exe: &Path) -> Result<(), String> {
     // Desktop launcher
-    let apps = dirs_home().join(".local").join("share").join("applications");
+    let apps = dirs_home()
+        .join(".local")
+        .join("share")
+        .join("applications");
     std::fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
     let desktop = apps.join("zray.desktop");
     let exe_s = installed_exe.display().to_string();
@@ -300,7 +306,11 @@ pub fn uninstall() -> Result<(), String> {
     {
         // --- Remove context menus (files, folders, archives) --------------
         let _ = reg(&["DELETE", r"HKCU\Software\Classes\*\shell\ZRay", "/f"]);
-        let _ = reg(&["DELETE", r"HKCU\Software\Classes\Directory\shell\ZRay", "/f"]);
+        let _ = reg(&[
+            "DELETE",
+            r"HKCU\Software\Classes\Directory\shell\ZRay",
+            "/f",
+        ]);
         for ext in ["zip", "7z", "rar", "tar", "tgz", "gz"] {
             let key = format!(r"HKCU\Software\Classes\.{ext}\shell\ZRay");
             let _ = reg(&["DELETE", &key, "/f"]);
@@ -314,7 +324,11 @@ pub fn uninstall() -> Result<(), String> {
             "/f",
         ]);
         // --- Remove uninstall entry --------------------------------------
-        let _ = reg(&["DELETE", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay", "/f"]);
+        let _ = reg(&[
+            "DELETE",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay",
+            "/f",
+        ]);
         // --- Remove Start Menu launcher -----------------------------------
         if let Ok(appdata) = std::env::var("APPDATA") {
             let launcher = PathBuf::from(appdata)
@@ -406,7 +420,11 @@ fn remove_user_path() -> Result<(), String> {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
                 .find(|l| l.contains("REG_"))
-                .and_then(|l| l.split("REG_EXPAND_SZ").nth(1).or_else(|| l.split("REG_SZ").nth(1)))
+                .and_then(|l| {
+                    l.split("REG_EXPAND_SZ")
+                        .nth(1)
+                        .or_else(|| l.split("REG_SZ").nth(1))
+                })
                 .map(|s| s.trim().to_string())
         })
         .unwrap_or_default();

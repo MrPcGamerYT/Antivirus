@@ -11,8 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 /// EICAR standard antivirus test file (68 bytes, case-sensitive).
-pub const EICAR: &[u8] =
-    b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+pub const EICAR: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 /// Every statically detectable behavior / indicator class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -114,7 +113,10 @@ impl Behavior {
 static PATTERN_TABLE: &[(Behavior, &str)] = &[
     // Phase 2 — exfiltration traps
     (Behavior::WebhookExfiltration, "discord.com/api/webhooks/"),
-    (Behavior::WebhookExfiltration, "discordapp.com/api/webhooks/"),
+    (
+        Behavior::WebhookExfiltration,
+        "discordapp.com/api/webhooks/",
+    ),
     (Behavior::WebhookExfiltration, "api.telegram.org/bot"),
     // Profile 4a — Info-stealer
     (Behavior::BrowserLoginDataAccess, "login data"),
@@ -147,8 +149,14 @@ static PATTERN_TABLE: &[(Behavior, &str)] = &[
     (Behavior::FileEncryptionApi, "bcryptencrypt"),
     (Behavior::FileEncryptionApi, "cryptencrypt"),
     (Behavior::RansomNoteDropping, "how_to_decrypt"),
-    (Behavior::RansomNoteDropping, "your_files_have_been_encrypted"),
-    (Behavior::RansomNoteDropping, "all_files_have_been_encrypted"),
+    (
+        Behavior::RansomNoteDropping,
+        "your_files_have_been_encrypted",
+    ),
+    (
+        Behavior::RansomNoteDropping,
+        "all_files_have_been_encrypted",
+    ),
     (Behavior::RansomNoteDropping, "files_have_been_encrypted"),
     (Behavior::RansomNoteDropping, "decrypt_your_files"),
     // Profile 4c — RAT / Backdoor / Loader
@@ -201,11 +209,17 @@ static PATTERN_TABLE: &[(Behavior, &str)] = &[
     (Behavior::LicenseRegistryWrite, "clipsvc"),
     (Behavior::MarkerRegSetValueEx, "regsetvalueex"),
     // Profile 3 — System / registry optimizer
-    (Behavior::ServicesRegistryEdit, "system\\currentcontrolset\\services"),
+    (
+        Behavior::ServicesRegistryEdit,
+        "system\\currentcontrolset\\services",
+    ),
     (Behavior::ServicesRegistryEdit, "currentcontrolset/services"),
     (Behavior::TelemetryKeyModification, "allowtelemetry"),
     (Behavior::TelemetryKeyModification, "diagtrack"),
-    (Behavior::TelemetryKeyModification, "datacollection\\policies"),
+    (
+        Behavior::TelemetryKeyModification,
+        "datacollection\\policies",
+    ),
     (Behavior::TelemetryKeyModification, "windowsfeedback"),
     (Behavior::TelemetryKeyModification, "sqmclient"),
     (Behavior::BcdeditUsage, "bcdedit"),
@@ -444,7 +458,10 @@ pub fn extract_indicators(bytes: &[u8], out: &mut NetworkIndicators) {
             while end < bytes.len() && end - start < 200 {
                 let b = bytes[end];
                 if b.is_ascii_whitespace()
-                    || matches!(b, b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | 0 | b'`' | b',')
+                    || matches!(
+                        b,
+                        b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | 0 | b'`' | b','
+                    )
                 {
                     break;
                 }
@@ -479,7 +496,10 @@ pub fn extract_indicators(bytes: &[u8], out: &mut NetworkIndicators) {
             while end < bytes.len() && end - start < 200 {
                 let b = bytes[end];
                 if b.is_ascii_whitespace()
-                    || matches!(b, b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | 0 | b'`' | b',')
+                    || matches!(
+                        b,
+                        b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | 0 | b'`' | b','
+                    )
                 {
                     break;
                 }

@@ -170,14 +170,12 @@ pub fn default_rules_path() -> PathBuf {
     #[cfg(windows)]
     {
         if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(base)
-                .join("ZRay")
-                .join("custom-rules.json");
+            return PathBuf::from(base).join("ZRay").join("custom-rules.json");
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(".").join(".cache")
-    });
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".").join(".cache"));
     home.join(".cache").join("zray").join("custom-rules.json")
 }
 
@@ -297,12 +295,10 @@ mod tests {
             "cause: {}",
             report.exact_cause_summary
         );
-        assert!(
-            report
-                .detected_behaviors
-                .iter()
-                .any(|b| b.contains("community.webhook.42"))
-        );
+        assert!(report
+            .detected_behaviors
+            .iter()
+            .any(|b| b.contains("community.webhook.42")));
         clear();
         let after = crate::scan_bytes(None, payload);
         assert_eq!(after.verdict, ThreatVerdict::Clean);

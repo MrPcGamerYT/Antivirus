@@ -172,7 +172,11 @@ impl CardSpec {
             CardKind::Clean => Vec::new(),
         };
         let header = if kind == CardKind::Clean {
-            format!("{} · {}µs · Zero Lag", CardKind::Clean.header(), micros.unwrap_or(0))
+            format!(
+                "{} · {}µs · Zero Lag",
+                CardKind::Clean.header(),
+                micros.unwrap_or(0)
+            )
         } else {
             kind.header().to_string()
         };
@@ -379,7 +383,11 @@ pub fn notify_threat(path: &Path, summary: &str, quarantine_id: &str) -> Result<
 }
 
 /// Show a notice card (unlicensed app / optimizer).
-pub fn notify_notice(path: &Path, verdict: ThreatVerdict, summary: &str) -> Result<(), NotifyError> {
+pub fn notify_notice(
+    path: &Path,
+    verdict: ThreatVerdict,
+    summary: &str,
+) -> Result<(), NotifyError> {
     show(CardSpec::for_verdict(
         verdict,
         &path.display().to_string(),
@@ -434,7 +442,11 @@ pub fn show(spec: CardSpec) -> Result<(), NotifyError> {
 fn hex_to_rgb(hex: &str) -> (u8, u8, u8) {
     let h = hex.trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).unwrap_or(0x888888);
-    (((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+    (
+        ((v >> 16) & 0xFF) as u8,
+        ((v >> 8) & 0xFF) as u8,
+        (v & 0xFF) as u8,
+    )
 }
 
 /// Render the Cyber-HUD card as an ANSI-styled console box (the
@@ -460,7 +472,11 @@ pub fn render_console(spec: &CardSpec, anim: &CardAnimator) -> String {
     out.push_str(&format!("{border}│{reset} {dim}└───────────────{reset}\n"));
 
     if !spec.buttons.is_empty() {
-        let labels: Vec<String> = spec.buttons.iter().map(|b| format!("[{}]", b.label)).collect();
+        let labels: Vec<String> = spec
+            .buttons
+            .iter()
+            .map(|b| format!("[{}]", b.label))
+            .collect();
         out.push_str(&format!("{border}│{reset} {}\n", labels.join(" ")));
     }
 
@@ -468,7 +484,11 @@ pub fn render_console(spec: &CardSpec, anim: &CardAnimator) -> String {
     let width = 40usize;
     let filled = (anim.progress() * width as f32).round() as usize;
     let bar: String = "█".repeat(filled) + &"░".repeat(width.saturating_sub(filled));
-    let state = if anim.is_hovered() { "⏸ paused" } else { "auto-dismiss" };
+    let state = if anim.is_hovered() {
+        "⏸ paused"
+    } else {
+        "auto-dismiss"
+    };
     out.push_str(&format!(
         "{border}│{reset} {border}{bar}{reset} {dim}{state} · {}ms{reset}\n",
         anim.remaining_display()
@@ -670,26 +690,13 @@ mod win {
         fn DeleteObject(obj: isize) -> i32;
         fn GetStockObject(obj: i32) -> isize;
         fn FillRect(hdc: isize, rect: *const RectW, brush: isize) -> i32;
-        fn RoundRect(
-            hdc: isize,
-            x1: i32,
-            y1: i32,
-            x2: i32,
-            y2: i32,
-            w: i32,
-            h: i32,
-        ) -> i32;
+        fn RoundRect(hdc: isize, x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> i32;
         fn GetModuleHandleW(name: *const u16) -> isize;
     }
 
     #[link(name = "dwmapi")]
     extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: isize,
-            attr: u32,
-            value: *const c_void,
-            size: u32,
-        ) -> i32;
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const c_void, size: u32) -> i32;
     }
 
     const WM_DESTROY: u32 = 0x0002;
@@ -867,12 +874,7 @@ mod win {
             bottom: 0,
         };
         let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                &mut rc as *mut RectW as *mut c_void,
-                0,
-            )
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut RectW as *mut c_void, 0)
         };
         if ok == 0 {
             return None;
@@ -1047,7 +1049,10 @@ mod win {
                 font_small,
                 hovered: false,
             };
-            cards().lock().unwrap_or_else(|e| e.into_inner()).push((hwnd, card));
+            cards()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((hwnd, card));
 
             // Child BUTTON controls (BS_PUSHBUTTON, flat-ish).
             let buttons = cards()
@@ -1068,7 +1073,7 @@ mod win {
                     0,
                     name.as_ptr(),
                     label.as_ptr(),
-                    WS_CHILD | WS_VISIBLE | 0x0000_0001 /*BS_DEFPUSHBUTTON*/,
+                    WS_CHILD | WS_VISIBLE | 0x0000_0001, /*BS_DEFPUSHBUTTON*/
                     bx,
                     by,
                     btn_w,
@@ -1204,13 +1209,7 @@ mod win {
             let wm = wide(WATERMARK);
             SetTextColor(hdc, rgb(0x30, 0x36, 0x3D));
             SelectObject(hdc, card.font_small);
-            DrawTextW(
-                hdc,
-                wm.as_ptr(),
-                -1,
-                &mut wm_rect,
-                DT_LEFT | DT_NOPREFIX,
-            );
+            DrawTextW(hdc, wm.as_ptr(), -1, &mut wm_rect, DT_LEFT | DT_NOPREFIX);
             // Best-effort DC cleanup: re-select the default stock font.
             SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
 
@@ -1261,7 +1260,12 @@ mod tests {
         let labels: Vec<&str> = spec.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec!["Quarantined ✓", "Shred File", "Restore & Allow", "Full Z-Ray"]
+            vec![
+                "Quarantined ✓",
+                "Shred File",
+                "Restore & Allow",
+                "Full Z-Ray"
+            ]
         );
     }
 
@@ -1277,7 +1281,10 @@ mod tests {
         assert_eq!(unlic.kind.accent(), "#F5A623");
         assert_eq!(unlic.hold_ms, 8_000);
         let labels: Vec<&str> = unlic.buttons.iter().map(|b| b.label).collect();
-        assert_eq!(labels, vec!["Allow & Whitelist", "Quarantine", "Full Z-Ray"]);
+        assert_eq!(
+            labels,
+            vec!["Allow & Whitelist", "Quarantine", "Full Z-Ray"]
+        );
 
         let opt = CardSpec::for_verdict(
             ThreatVerdict::NoticeSystemOptimizer,
@@ -1290,7 +1297,8 @@ mod tests {
         let labels: Vec<&str> = opt.buttons.iter().map(|b| b.label).collect();
         assert_eq!(labels, vec!["Trust Optimizer", "Quarantine"]);
 
-        let clean = CardSpec::for_verdict(ThreatVerdict::Clean, "ok.txt", "benign", Some(47), "ok.txt");
+        let clean =
+            CardSpec::for_verdict(ThreatVerdict::Clean, "ok.txt", "benign", Some(47), "ok.txt");
         assert_eq!(clean.kind.accent(), "#10B981");
         assert!(clean.buttons.is_empty());
         assert!(clean.header.contains("47µs · Zero Lag"));
@@ -1358,7 +1366,11 @@ mod tests {
         let s3 = card_slot(work, 99); // clamps to 3 slots
         assert_eq!(s0.x, s1.x, "all slots share the right edge x");
         assert_eq!(s0.x + CARD_W + 16, work.x + work.w, "right margin");
-        assert_eq!(s0.y + CARD_H + 16, work.y + work.h, "bottom margin / above taskbar");
+        assert_eq!(
+            s0.y + CARD_H + 16,
+            work.y + work.h,
+            "bottom margin / above taskbar"
+        );
         assert!(s1.y < s0.y && s2.y < s1.y, "stacks upward");
         assert_eq!(s3.y, s2.y, "extra slots clamp");
     }
@@ -1396,11 +1408,7 @@ mod tests {
     #[test]
     fn non_windows_show_renders_console_card() {
         // On Linux/macOS the engine falls back to the console renderer.
-        let r = notify_threat(
-            std::path::Path::new("/tmp/x"),
-            "demo cause",
-            "qid",
-        );
+        let r = notify_threat(std::path::Path::new("/tmp/x"), "demo cause", "qid");
         assert!(r.is_ok());
         let r = notify_clean(std::path::Path::new("/tmp/ok"), 47);
         assert!(r.is_ok());

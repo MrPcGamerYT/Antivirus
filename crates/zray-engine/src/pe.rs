@@ -113,7 +113,11 @@ fn parse_rich_header(bytes: &[u8], lfanew: usize) -> (bool, Option<u32>, Vec<Ric
 }
 
 /// Inspect the PE Security Data Directory (Authenticode WIN_CERTIFICATE table).
-fn inspect_authenticode(bytes: &[u8], cert_offset: u32, cert_size: u32) -> (bool, Option<String>, u32) {
+fn inspect_authenticode(
+    bytes: &[u8],
+    cert_offset: u32,
+    cert_size: u32,
+) -> (bool, Option<String>, u32) {
     if cert_offset == 0 || cert_size < 8 {
         return (false, None, 0);
     }
@@ -149,7 +153,8 @@ fn extract_der_readable_subject(der: &[u8]) -> Option<String> {
         if (tag == 0x0C || tag == 0x13) && (4..=96).contains(&len) && i + 2 + len <= der.len() {
             if let Ok(s) = std::str::from_utf8(&der[i + 2..i + 2 + len]) {
                 let valid = s.chars().all(|c| {
-                    c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | ',' | '-' | '_' | '(' | ')')
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, ' ' | '.' | ',' | '-' | '_' | '(' | ')')
                 });
                 if valid && s.chars().any(|c| c.is_ascii_alphabetic()) {
                     let lower = s.to_ascii_lowercase();
@@ -242,7 +247,11 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
     }
 
     for sec in &pe.sections {
-        let sec_name = sec.name().unwrap_or("<non-utf8>").trim_end_matches('\0').to_string();
+        let sec_name = sec
+            .name()
+            .unwrap_or("<non-utf8>")
+            .trim_end_matches('\0')
+            .to_string();
         let raw_offset = sec.pointer_to_raw_data as usize;
         let raw_size = sec.size_of_raw_data as usize;
         let entropy = if raw_size > 0 && raw_offset < bytes.len() {
@@ -288,7 +297,11 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
         {
             detected_toolchains.push("Go".to_string());
         }
-        if sec_name == ".pydata" && !detected_toolchains.iter().any(|t| t == "PyInstaller/Python") {
+        if sec_name == ".pydata"
+            && !detected_toolchains
+                .iter()
+                .any(|t| t == "PyInstaller/Python")
+        {
             detected_toolchains.push("PyInstaller/Python".to_string());
         }
 
@@ -329,16 +342,16 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
     for lib in &pe.libraries {
         let lower_lib = lib.to_ascii_lowercase();
         if lower_lib.starts_with("python3")
-            && !detected_toolchains.iter().any(|t| t == "PyInstaller/Python")
+            && !detected_toolchains
+                .iter()
+                .any(|t| t == "PyInstaller/Python")
         {
             detected_toolchains.push("PyInstaller/Python".to_string());
         }
         if lower_lib == "mscoree.dll" && !detected_toolchains.iter().any(|t| t == ".NET / CLR") {
             detected_toolchains.push(".NET / CLR".to_string());
         }
-        if (lower_lib == "winhttp.dll"
-            || lower_lib == "wininet.dll"
-            || lower_lib == "ws2_32.dll")
+        if (lower_lib == "winhttp.dll" || lower_lib == "wininet.dll" || lower_lib == "ws2_32.dll")
             && !has_network
         {
             has_network = true;
@@ -381,8 +394,8 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
                 notable_imports.push(format!("{}!{}", imp.dll, name));
             }
             "WinHttpOpen" | "WinHttpConnect" | "WinHttpSendRequest" | "InternetOpenA"
-            | "InternetOpenW" | "InternetOpenUrlA" | "InternetOpenUrlW"
-            | "URLDownloadToFileA" | "URLDownloadToFileW" | "WSAStartup" | "connect" => {
+            | "InternetOpenW" | "InternetOpenUrlA" | "InternetOpenUrlW" | "URLDownloadToFileA"
+            | "URLDownloadToFileW" | "WSAStartup" | "connect" => {
                 has_network = true;
                 notable_imports.push(format!("{}!{}", imp.dll, name));
             }
@@ -395,8 +408,11 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
                 has_reg_write = true;
                 notable_imports.push(format!("{}!{}", imp.dll, name));
             }
-            "OpenSCManagerA" | "OpenSCManagerW" | "ChangeServiceConfigA"
-            | "ChangeServiceConfigW" | "ControlService" => {
+            "OpenSCManagerA"
+            | "OpenSCManagerW"
+            | "ChangeServiceConfigA"
+            | "ChangeServiceConfigW"
+            | "ControlService" => {
                 has_svc_ctrl = true;
                 notable_imports.push(format!("{}!{}", imp.dll, name));
             }
@@ -443,9 +459,8 @@ pub fn analyze_pe(bytes: &[u8]) -> Option<PeDeconstruction> {
         );
     }
     if has_dpapi {
-        iat_behaviors.push(
-            "Imports Windows DPAPI Credential Decryption (CryptUnprotectData)".to_string(),
-        );
+        iat_behaviors
+            .push("Imports Windows DPAPI Credential Decryption (CryptUnprotectData)".to_string());
     }
     if has_mem_trim {
         iat_behaviors.push(
