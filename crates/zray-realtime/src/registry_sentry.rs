@@ -24,15 +24,17 @@
 //! the dashboard tab and notification HUD can be exercised without a real
 //! installer.
 
-use crate::custom_notify::{self, CardAction, CardButton, CardKind, CardSpec};
+use crate::custom_notify::{self, CardSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zray_engine::registry_explain::{
-    escalate_trojanized, explain_registry_write, RegistryExplanation, TrojanSignals,
+    escalate_trojanized, explain_registry_write, RegistryAction, RegistryExplanation,
+    TrojanSignals,
 };
+use zray_engine::report::ThreatVerdict;
 
 /// Ring-buffer cap for registry events (spec: bounded memory, <15 MB).
 const MAX_EVENTS: usize = 512;
@@ -70,6 +72,9 @@ pub struct RegistryEvent {
     pub value_type: u32,
     /// Exact prior bytes as hex (empty = value was absent).
     pub old_raw_hex: String,
+    /// True once the user explicitly trusted this change (Allow / Trust).
+    #[serde(default)]
+    pub accepted: bool,
 }
 
 /// Installer session lifecycle state.
@@ -267,6 +272,11 @@ pub fn record_full(
         }
     });
 
+    // Trojanized-optimizer rule: webhook URLs / hidden Run backdoors noted
+    // from THIS write retro-escalate the pid's prior optimizer events.
+    let write_signals = auto_signals_from_write(key_path, value_name, new_data);
+    let retro_ids = merge_signal_and_retro(&mut state, pid, &write_signals);
+
     let mut explanation = explain_registry_write(key_path, value_name, new_data);
     if let Some(signals) = state.signals.get(&pid).copied() {
         explanation = escalate_trojanized(&explanation, &signals);
@@ -310,6 +320,7 @@ pub fn record_full(
         session,
         value_type,
         old_raw_hex,
+        accepted: false,
     };
 
     if let Some(sid) = (session != 0).then_some(session) {
@@ -324,10 +335,12 @@ pub fn record_full(
     }
 
     // Hostile writes are auto-blocked immediately: restore prior state now
-    // and alert the Cyber HUD.
+    // and alert the Cyber HUD. Trojanized optimizer events retro-blocked by
+    // this write get the same treatment.
+    let mut cards: Vec<CardSpec> = Vec::new();
     if event.explanation.hostile {
         event.auto_blocked = true;
-        if let Ok(_) = revert_locked(&mut state, id) {
+        if revert_locked(&mut state, id).is_ok() {
             event.reverted = true;
         }
         // Keep the buffered copy in sync with the local adjustments.
@@ -335,23 +348,103 @@ pub fn record_full(
             stored.auto_blocked = true;
             stored.reverted = event.reverted;
         }
-        let card = CardSpec {
-            kind: CardKind::Threat,
-            header: "🛡 Z-RAY: HOSTILE REGISTRY HIJACK BLOCKED".to_string(),
-            path: process_path.to_string(),
-            cause: event.explanation.summary.clone(),
-            micros: None,
-            buttons: vec![CardButton {
-                label: "Full Z-Ray",
-                action: CardAction::OpenFull,
-            }],
-            hold_ms: 25_000,
-            context: id.to_string(),
-        };
+        cards.push(CardSpec::for_verdict(
+            ThreatVerdict::MaliciousThreat,
+            process_path,
+            &event.explanation.summary,
+            None,
+            &id.to_string(),
+        ));
+    }
+    cards.extend(apply_retro_blocks(&mut state, &retro_ids));
+    drop(state);
+    for card in cards {
         let _ = custom_notify::show(card);
     }
 
     event
+}
+
+/// Signals a single write carries by itself: webhook URLs anywhere in the
+/// data (Discord/Telegram C2) and dot-prefixed/empty Run value names
+/// (hidden startup backdoor).
+fn auto_signals_from_write(key_path: &str, value_name: &str, new_data: &str) -> TrojanSignals {
+    let key = key_path.to_lowercase();
+    let val = value_name.to_lowercase();
+    let data = new_data.to_lowercase();
+    let c2_or_webhook = data.contains("discord.com/api/webhooks")
+        || data.contains("discordapp.com/api/webhooks")
+        || data.contains("api.telegram.org");
+    let is_run = key.contains(r"\currentversion\run")
+        || key.contains(r"\runonce\")
+        || key.contains(r"\startupapproved\");
+    let hidden_run_keys = is_run && (val.starts_with('.') || val.trim().is_empty());
+    TrojanSignals {
+        injects_system_processes: false,
+        hidden_run_keys,
+        c2_or_webhook,
+    }
+}
+
+/// Merge fresh signals for `pid` and retro-escalate that pid's prior
+/// optimizer events (returns ids that became hostile).
+fn merge_signal_and_retro(
+    state: &mut SentryState,
+    pid: u32,
+    signals: &TrojanSignals,
+) -> Vec<u64> {
+    if !signals.any() {
+        return Vec::new();
+    }
+    let entry = state.signals.entry(pid).or_default();
+    let before = *entry;
+    entry.merge(signals);
+    let merged = *entry;
+    if before == merged {
+        return Vec::new();
+    }
+    let mut retro = Vec::new();
+    for e in state.events.iter_mut() {
+        if e.pid == pid
+            && !e.explanation.hostile
+            && e.explanation.action == RegistryAction::SystemOptimizer
+        {
+            e.explanation = escalate_trojanized(&e.explanation, &merged);
+            if e.explanation.hostile {
+                retro.push(e.id);
+            }
+        }
+    }
+    retro
+}
+
+/// Auto-block retro-escalated events: restore prior state and build their
+/// Cyber-HUD alert cards.
+fn apply_retro_blocks(state: &mut SentryState, ids: &[u64]) -> Vec<CardSpec> {
+    let mut cards = Vec::new();
+    for &rid in ids {
+        let Some(ev) = state.events.iter().find(|e| e.id == rid) else {
+            continue;
+        };
+        if ev.reverted {
+            continue;
+        }
+        let path = ev.process_path.clone();
+        let summary = ev.explanation.summary.clone();
+        if revert_locked(state, rid).is_ok() {
+            if let Some(stored) = state.events.iter_mut().find(|e| e.id == rid) {
+                stored.auto_blocked = true;
+            }
+            cards.push(CardSpec::for_verdict(
+                ThreatVerdict::MaliciousThreat,
+                &path,
+                &summary,
+                None,
+                &rid.to_string(),
+            ));
+        }
+    }
+    cards
 }
 
 /// Record a registry write (public convenience — synthesized type/raw).
@@ -380,10 +473,28 @@ pub fn record(
 /// elevated to `MaliciousThreat`.
 pub fn note_trojan_signal(pid: u32, signals: TrojanSignals) {
     let mut state = lock_state();
-    let entry = state.signals.entry(pid).or_default();
-    entry.injects_system_processes |= signals.injects_system_processes;
-    entry.hidden_run_keys |= signals.hidden_run_keys;
-    entry.c2_or_webhook |= signals.c2_or_webhook;
+    let retro = merge_signal_and_retro(&mut state, pid, &signals);
+    let cards = apply_retro_blocks(&mut state, &retro);
+    drop(state);
+    for card in cards {
+        let _ = custom_notify::show(card);
+    }
+}
+
+/// Explicitly trust an observed change (notification "Allow / Trust"):
+/// keeps the value and stops flagging this event.
+pub fn trust_event(id: u64) -> Result<String, String> {
+    let mut state = lock_state();
+    let event = state
+        .events
+        .iter_mut()
+        .find(|e| e.id == id)
+        .ok_or_else(|| format!("event {id} not found"))?;
+    event.accepted = true;
+    Ok(format!(
+        "trusted {} — change kept, no longer flagged",
+        display_key(&event.key_path, &event.value_name)
+    ))
 }
 
 /// Restore one event's prior state and mark it reverted.
@@ -921,6 +1032,138 @@ pub fn simulate_optimizer_tweaks() -> Result<Value, String> {
     }))
 }
 
+/// Simulate a full installation: session + optimizer/startup/service writes
+/// + created files + Installation Activity Summary. Used by the dashboard
+/// "Simulate Installer" button.
+pub fn simulate_installer() -> Result<Value, String> {
+    const SETUP: &str = r"C:\Program Files\ZRay Demo\setup.exe";
+    let session = begin_installer(4243, SETUP);
+
+    let events: [(&str, &str, &str, &str, Option<u32>); 3] = [
+        (
+            r"HKEY_CURRENT_USER\Control Panel\Desktop",
+            "MenuShowDelay",
+            "400",
+            "0",
+            Some(1u32),
+        ),
+        (
+            r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+            "ZRay Demo",
+            "",
+            r#""C:\Program Files\ZRay Demo\setup.exe" --minimized"#,
+            Some(1u32),
+        ),
+        (
+            r"SYSTEM\CurrentControlSet\Services\ZRayDemoSvc",
+            "Start",
+            "3",
+            "2",
+            Some(4u32),
+        ),
+    ];
+
+    let mut recorded = Vec::new();
+    for (key, value, old, new, ty) in events {
+        recorded.push(record_full(
+            session.pid,
+            &session.process_path,
+            key,
+            value,
+            old,
+            new,
+            ty,
+            None,
+        ));
+    }
+    note_file_created(r"C:\Program Files\ZRay Demo\unins000.log");
+    note_file_created(r"C:\Program Files\ZRay Demo\demo.dll");
+
+    let translation = CardSpec::for_verdict(
+        ThreatVerdict::NoticeSystemOptimizer,
+        SETUP,
+        zray_engine::registry_explain::summaries::UI_SPEED,
+        None,
+        &session.id.to_string(),
+    );
+    let _ = custom_notify::show(translation);
+
+    let summary = snapshot()
+        .sessions
+        .iter()
+        .find(|s| s.id == session.id)
+        .map(|s| s.summary_line())
+        .unwrap_or_else(|| session.summary_line());
+    let snap_events: Vec<Value> = recorded
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "session": session.id,
+        "summary": summary,
+        "events": snap_events,
+    }))
+}
+
+/// Simulate a hijack burst: a plain optimizer write, a webhook-bearing Run
+/// backdoor (retro-elevates the optimizer write to MaliciousThreat), a
+/// Defender kill-switch and an IFEO debugger hijack (both auto-blocked).
+/// Used by the dashboard "Simulate Hijack" button.
+pub fn simulate_hijack() -> Result<Value, String> {
+    const EVIL: &str = r"C:\Users\Public\tweakware.exe";
+    let e1 = record_full(
+        4244,
+        EVIL,
+        r"HKEY_CURRENT_USER\Control Panel\Desktop",
+        "MenuShowDelay",
+        "600",
+        "0",
+        Some(1u32),
+        None,
+    );
+    let e2 = record_full(
+        4244,
+        EVIL,
+        r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+        "SysHelper",
+        "",
+        r"C:\Users\Public\w.exe --hook https://discord.com/api/webhooks/1099/SECRET",
+        Some(1u32),
+        None,
+    );
+    let e3 = record_full(
+        4244,
+        EVIL,
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows Defender",
+        "DisableAntiSpyware",
+        "0",
+        "1",
+        Some(4u32),
+        None,
+    );
+    let e4 = record_full(
+        4244,
+        EVIL,
+        r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\setup.exe",
+        "Debugger",
+        "",
+        r"C:\Users\Public\w.exe",
+        Some(1u32),
+        None,
+    );
+
+    // Re-read fresh copies: e1 was retro-escalated + auto-blocked by e2.
+    let snap = snapshot();
+    let mut fresh = Vec::new();
+    for id in [e1.id, e2.id, e3.id, e4.id] {
+        if let Some(ev) = snap.events.iter().find(|e| e.id == id) {
+            fresh.push(serde_json::to_value(ev).unwrap_or(Value::Null));
+        }
+    }
+    Ok(json!({ "ok": true, "events": fresh }))
+}
+
 // ---------------------------------------------------------------------------
 // Platform watcher (Windows): curated registry diff + installer detection.
 // ---------------------------------------------------------------------------
@@ -1103,6 +1346,11 @@ fn watch_specs() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
             r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
             &["Debugger"],
         ),
+        (
+            "HKLM",
+            r"SYSTEM\CurrentControlSet\Services",
+            &["ImagePath", "Start"],
+        ),
     ]
 }
 
@@ -1118,9 +1366,12 @@ fn poll_registry() -> HashMap<String, (u32, String)> {
                     out.insert(format!(r"{full}\{name}"), v);
                 }
             }
-        } else if sub.ends_with("Interfaces") || sub.ends_with("Image File Execution Options") {
-            // Dynamic subkeys: interfaces / IFEO apps (capped).
-            for child in reg_enum_subkeys(&full).into_iter().take(128) {
+        } else if sub.ends_with("Interfaces")
+            || sub.ends_with("Image File Execution Options")
+            || sub.ends_with(r"\Services")
+        {
+            // Dynamic subkeys: interfaces / IFEO apps / services (capped).
+            for child in reg_enum_subkeys(&full).into_iter().take(256) {
                 let child_key = format!(r"{full}\{child}");
                 for value in values {
                     if let Some(v) = reg_query(&child_key, value) {
@@ -1623,6 +1874,115 @@ mod tests {
         let snap = snapshot();
         let s = snap.sessions.iter().find(|s| s.id == other.id).unwrap();
         assert_eq!(s.state, SessionState::Aborted);
+    }
+
+    #[test]
+    fn webhook_backdoor_retro_escalates_prior_optimizer_write() {
+        let _g = guard();
+        if cfg!(windows) {
+            return; // live restore of MenuShowDelay on Windows runners
+        }
+        let pid = 91_010;
+        let first = record(
+            pid,
+            r"C:\Users\Public\tweakware.exe",
+            r"HKEY_CURRENT_USER\Control Panel\Desktop",
+            "MenuShowDelay",
+            "600",
+            "0",
+        );
+        assert_eq!(first.explanation.action, RegistryAction::SystemOptimizer);
+        // Same pid then plants a Discord-webhook Run backdoor → the prior
+        // optimizer write is immediately elevated + auto-blocked.
+        let backdoor = record(
+            pid,
+            r"C:\Users\Public\tweakware.exe",
+            r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+            "SysHelper",
+            "",
+            r"C:\Users\Public\w.exe --hook https://discord.com/api/webhooks/1099/SECRET",
+        );
+        assert_eq!(backdoor.explanation.badge, RegistryBadge::Startup);
+        let snap = snapshot();
+        let escalated = snap.events.iter().find(|e| e.id == first.id).expect("first");
+        assert_eq!(escalated.explanation.action, RegistryAction::MaliciousThreat);
+        assert!(escalated.explanation.hostile);
+        assert!(escalated.explanation.summary.contains("TROJANIZED OPTIMIZER"));
+        assert!(escalated.explanation.summary.contains("Discord/Telegram webhook"));
+        assert!(escalated.auto_blocked);
+        assert!(escalated.reverted);
+    }
+
+    #[test]
+    fn trust_event_marks_change_accepted() {
+        let _g = guard();
+        let ev = record(
+            91_011,
+            "t.exe",
+            r"HKEY_CURRENT_USER\Software\ZRayTest\Trust",
+            "V",
+            "old",
+            "new",
+        );
+        let detail = trust_event(ev.id).expect("trust");
+        assert!(detail.contains("trusted"));
+        let snap = snapshot();
+        let stored = snap.events.iter().find(|e| e.id == ev.id).unwrap();
+        assert!(stored.accepted);
+        assert!(trust_event(999_999_999).is_err());
+    }
+
+    #[test]
+    fn simulate_installer_groups_writes_and_files() {
+        let _g = guard();
+        if cfg!(windows) {
+            return;
+        }
+        let value = simulate_installer().expect("simulate installer");
+        assert_eq!(value["ok"], true);
+        let events = value["events"].as_array().expect("events");
+        assert_eq!(events.len(), 3);
+        let badges: Vec<&str> = events
+            .iter()
+            .filter_map(|e| e["explanation"]["badge"].as_str())
+            .collect();
+        assert!(badges.contains(&"optimizer"));
+        assert!(badges.contains(&"startup")); // Run key + service
+        let summary = value["summary"].as_str().unwrap_or("");
+        assert!(summary.contains("Installation Activity Summary"));
+        assert!(summary.contains("2 file(s)"));
+        let snap = snapshot();
+        let sid = value["session"].as_u64().expect("session id");
+        let session = snap.sessions.iter().find(|s| s.id == sid).expect("session");
+        assert_eq!(session.files.len(), 2);
+        assert_eq!(session.event_ids.len(), 3);
+        assert_eq!(session.state, SessionState::Active);
+    }
+
+    #[test]
+    fn simulate_trojanized_optimizer_auto_blocks() {
+        let _g = guard();
+        if cfg!(windows) {
+            return;
+        }
+        let value = simulate_hijack().expect("simulate hijack");
+        assert_eq!(value["ok"], true);
+        let events = value["events"].as_array().expect("events");
+        assert_eq!(events.len(), 4);
+        // e1: optimizer retro-elevated by e2's webhook backdoor.
+        assert_eq!(events[0]["explanation"]["action"], "malicious_threat");
+        assert_eq!(events[0]["auto_blocked"], true);
+        assert!(events[0]["explanation"]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .contains("TROJANIZED OPTIMIZER"));
+        // e2: the backdoor itself is a startup write (badge green).
+        assert_eq!(events[1]["explanation"]["badge"], "startup");
+        // e3/e4: Defender kill-switch + IFEO hijack auto-blocked.
+        assert_eq!(events[2]["explanation"]["badge"], "hostile");
+        assert_eq!(events[2]["auto_blocked"], true);
+        assert_eq!(events[3]["explanation"]["action"], "ifeo_hijack");
+        assert_eq!(events[3]["auto_blocked"], true);
     }
 
     #[test]

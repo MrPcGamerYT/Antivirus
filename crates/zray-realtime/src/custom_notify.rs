@@ -14,7 +14,8 @@
 //!   pauses on hover.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use thiserror::Error;
 
 use zray_engine::report::ThreatVerdict;
@@ -94,6 +95,8 @@ pub enum CardAction {
     UndoInstallerChanges,
     /// Installer lifecycle: revert everything and terminate the installer.
     AbortInstaller,
+    /// Restore the prior registry value for the card's event (1-click undo).
+    UndoRegistryKey,
 }
 
 #[derive(Debug, Clone)]
@@ -133,51 +136,10 @@ impl CardSpec {
             ThreatVerdict::SuspiciousPacked => CardKind::Unlicensed,
             ThreatVerdict::Clean | ThreatVerdict::CleanOpenSource => CardKind::Clean,
         };
+        // Four spec actions on every live card; Clean stays informational.
         let buttons = match kind {
-            CardKind::Threat => vec![
-                CardButton {
-                    label: "Quarantined ✓",
-                    action: CardAction::Quarantined,
-                },
-                CardButton {
-                    label: "Shred File",
-                    action: CardAction::Shred,
-                },
-                CardButton {
-                    label: "Restore & Allow",
-                    action: CardAction::RestoreAllow,
-                },
-                CardButton {
-                    label: "Full Z-Ray",
-                    action: CardAction::OpenFull,
-                },
-            ],
-            CardKind::Unlicensed => vec![
-                CardButton {
-                    label: "Allow & Whitelist",
-                    action: CardAction::AllowWhitelist,
-                },
-                CardButton {
-                    label: "Quarantine",
-                    action: CardAction::Quarantine,
-                },
-                CardButton {
-                    label: "Full Z-Ray",
-                    action: CardAction::OpenFull,
-                },
-            ],
-            CardKind::Optimizer => vec![
-                CardButton {
-                    label: "Trust Optimizer",
-                    action: CardAction::TrustOptimizer,
-                },
-                CardButton {
-                    label: "Quarantine",
-                    action: CardAction::Quarantine,
-                },
-            ],
             CardKind::Clean => Vec::new(),
-            CardKind::Installer => installer_buttons(),
+            other => action_buttons(other),
         };
         let header = if kind == CardKind::Clean {
             format!(
@@ -201,20 +163,39 @@ impl CardSpec {
     }
 }
 
-/// The three installer lifecycle actions with spec-mandated labels.
-fn installer_buttons() -> Vec<CardButton> {
+/// The notification card's four interactive actions (spec labels), mapped
+/// per card kind so every button is wired to a real Rust API.
+fn action_buttons(kind: CardKind) -> Vec<CardButton> {
+    let allow = match kind {
+        CardKind::Installer => CardAction::AllowInstall,
+        CardKind::Optimizer => CardAction::TrustOptimizer,
+        CardKind::Threat | CardKind::Unlicensed => CardAction::AllowWhitelist,
+        CardKind::Clean => CardAction::Quarantined,
+    };
+    let undo = match kind {
+        CardKind::Installer => CardAction::UndoInstallerChanges,
+        _ => CardAction::UndoRegistryKey,
+    };
+    let quarantine = match kind {
+        CardKind::Installer => CardAction::AbortInstaller,
+        _ => CardAction::Quarantine,
+    };
     vec![
         CardButton {
-            label: "✅ Allow & Whitelist",
-            action: CardAction::AllowInstall,
+            label: "✅ Allow / Trust",
+            action: allow,
         },
         CardButton {
-            label: "↩️ Undo All Registry Changes",
-            action: CardAction::UndoInstallerChanges,
+            label: "↩️ Undo Registry Key",
+            action: undo,
         },
         CardButton {
-            label: "🗄️ Quarantine / Abort Installer",
-            action: CardAction::AbortInstaller,
+            label: "🗄️ Quarantine",
+            action: quarantine,
+        },
+        CardButton {
+            label: "🔎 Open Full Z-Ray",
+            action: CardAction::OpenFull,
         },
     ]
 }
@@ -230,7 +211,7 @@ impl CardSpec {
             path: session.process_path.clone(),
             cause: session.summary_line(),
             micros: None,
-            buttons: installer_buttons(),
+            buttons: action_buttons(CardKind::Installer),
             hold_ms: CardKind::Installer.hold_ms(),
             context: session.id.to_string(),
         }
@@ -464,11 +445,81 @@ pub fn demo() -> Result<(), NotifyError> {
     ))
 }
 
-/// Display a card: real Win32 Cyber-HUD window on Windows, styled console
-/// renderer everywhere else (also used by tests).
+// ---------------------------------------------------------------------------
+// Last-card store — the native Chromium popup (/notify-popup) and the
+// dashboard poll this to render the exact same card.
+// ---------------------------------------------------------------------------
+
+fn last_card_slot() -> &'static Mutex<Option<(u64, CardSpec)>> {
+    static SLOT: OnceLock<Mutex<Option<(u64, CardSpec)>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn next_card_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Publish a card for the native popup / dashboard mirror.
+pub fn set_last_card(spec: &CardSpec) {
+    let seq = next_card_seq();
+    let mut slot = last_card_slot().lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some((seq, spec.clone()));
+}
+
+/// Latest published card `(seq, spec)` — seq increments per card so pollers
+/// can detect changes.
+pub fn last_card() -> Option<(u64, CardSpec)> {
+    last_card_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Record a button press from the HTML notification card into the pending
+/// action queue drained by shield / smart-scan / gui loops.
+pub fn push_action(action: CardAction, context: &str) {
+    record(action, context);
+}
+
+// ---------------------------------------------------------------------------
+// Native popup spawner — `zray gui` registers a callback that hosts the card
+// in a native Chromium mini-window; without it (shield-only runs) Windows
+// falls back to the GDI Cyber-HUD window.
+// ---------------------------------------------------------------------------
+
+type NativeSpawner = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+fn native_spawner() -> &'static Mutex<Option<NativeSpawner>> {
+    static SP: OnceLock<Mutex<Option<NativeSpawner>>> = OnceLock::new();
+    SP.get_or_init(|| Mutex::new(None))
+}
+
+/// Register the native Chromium popup spawner (called by `zray gui`).
+pub fn set_native_spawner<F>(f: F)
+where
+    F: Fn() -> Result<(), String> + Send + Sync + 'static,
+{
+    let mut slot = native_spawner().lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(Box::new(f));
+}
+
+/// Display a card: publish it for `/notify-popup`, spawn the native Chromium
+/// mini-window when a spawner is registered (Windows `zray gui`), otherwise
+/// the GDI Cyber-HUD window; console renderer everywhere for logs/tests.
 pub fn show(spec: CardSpec) -> Result<(), NotifyError> {
+    set_last_card(&spec);
     #[cfg(windows)]
     {
+        let spawned = {
+            let slot = native_spawner().lock().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref().map(|f| f().is_ok()).unwrap_or(false)
+        };
+        if spawned {
+            let anim = CardAnimator::new(spec.hold_ms);
+            println!("{}", render_console(&spec, &anim));
+            return Ok(());
+        }
         win::spawn(spec)
     }
     #[cfg(not(windows))]
@@ -1280,12 +1331,15 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Quarantined ✓",
-                "Shred File",
-                "Restore & Allow",
-                "Full Z-Ray"
+                "✅ Allow / Trust",
+                "↩️ Undo Registry Key",
+                "🗄️ Quarantine",
+                "🔎 Open Full Z-Ray"
             ]
         );
+        // Threat cards wire Allow → whitelist, Undo → registry revert.
+        assert_eq!(spec.buttons[0].action, CardAction::AllowWhitelist);
+        assert_eq!(spec.buttons[1].action, CardAction::UndoRegistryKey);
     }
 
     #[test]
@@ -1302,7 +1356,12 @@ mod tests {
         let labels: Vec<&str> = unlic.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec!["Allow & Whitelist", "Quarantine", "Full Z-Ray"]
+            vec![
+                "✅ Allow / Trust",
+                "↩️ Undo Registry Key",
+                "🗄️ Quarantine",
+                "🔎 Open Full Z-Ray"
+            ]
         );
 
         let opt = CardSpec::for_verdict(
@@ -1314,7 +1373,17 @@ mod tests {
         );
         assert_eq!(opt.kind.accent(), "#00D8FF");
         let labels: Vec<&str> = opt.buttons.iter().map(|b| b.label).collect();
-        assert_eq!(labels, vec!["Trust Optimizer", "Quarantine"]);
+        assert_eq!(
+            labels,
+            vec![
+                "✅ Allow / Trust",
+                "↩️ Undo Registry Key",
+                "🗄️ Quarantine",
+                "🔎 Open Full Z-Ray"
+            ]
+        );
+        // Optimizer Allow → trust-in-place (keeps the tweak).
+        assert_eq!(opt.buttons[0].action, CardAction::TrustOptimizer);
 
         let clean =
             CardSpec::for_verdict(ThreatVerdict::Clean, "ok.txt", "benign", Some(47), "ok.txt");
@@ -1408,7 +1477,7 @@ mod tests {
         assert!(out.contains(WATERMARK), "watermark present");
         assert!(out.contains("THREAT INTERCEPTED"), "header present");
         assert!(out.contains("steals browser passwords"), "cause present");
-        assert!(out.contains("[Shred File]"), "buttons present");
+        assert!(out.contains("[✅ Allow / Trust]"), "buttons present");
         // Accent renders as a 24-bit ANSI border (#FF3B5C → rgb 255;59;92).
         assert!(out.contains("\x1b[38;2;255;59;92m"), "accent color present");
     }

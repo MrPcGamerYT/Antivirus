@@ -12,6 +12,7 @@
 
 mod gui;
 mod install;
+mod native_chromium;
 mod scanmode;
 mod updater;
 
@@ -642,6 +643,17 @@ fn cmd_shield(paths: Vec<PathBuf>, report_only: bool, debounce_ms: u64, interval
                 }
                 CardAction::OpenFull => {
                     println!("{} opening Z-Ray dashboard…", color.cyan("[hud]"));
+                }
+                CardAction::UndoRegistryKey => {
+                    let detail = action
+                        .context
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|id| zray_realtime::registry_sentry::revert(id).ok());
+                    match detail {
+                        Some(d) => println!("{} {d}", color.cyan("[hud]")),
+                        None => println!("{} undo failed", color.red("[hud]")),
+                    }
                 }
                 CardAction::AllowInstall => {
                     let detail =
