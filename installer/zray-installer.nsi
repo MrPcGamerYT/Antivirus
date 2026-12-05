@@ -54,6 +54,8 @@ SetCompressor /SOLID lzma
 ; Dark-ish brand colors
 !define MUI_INSTFILESPAGES_COLORS "000000|FFFFFF"
 
+Var StartMenuFolder
+
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_STARTMENU "Application" $StartMenuFolder
@@ -66,7 +68,6 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
-Var StartMenuFolder
 
 Section "Z-Ray (required)" SEC_MAIN
   SectionIn RO
@@ -110,7 +111,7 @@ Section "Z-Ray (required)" SEC_MAIN
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "UninstallString" "\"$INSTDIR\uninstall.exe\""
   WriteRegStr HKLM "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegDWORD HKLM "${PRODUCT_UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${PRODUCT_UNINST_KEY}" "NoRepair" 1
