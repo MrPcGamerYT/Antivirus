@@ -469,7 +469,6 @@ mod win {
     }
 
     use std::sync::atomic::AtomicIsize;
-    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     static HOST_HWND: AtomicIsize = AtomicIsize::new(0);

@@ -792,7 +792,7 @@ mod win {
                         && pt.x < rc.right
                         && pt.y >= rc.top
                         && pt.y < rc.bottom;
-                    let card = &mut guard[idx];
+                    let card = &mut guard[idx].1;
                     if card.hovered != inside {
                         card.hovered = inside;
                         card.anim.set_hover(inside);
@@ -835,7 +835,7 @@ mod win {
                     if id >= BUTTON_BASE {
                         let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) {
-                            let card = guard.remove(pos);
+                            let card = guard.remove(pos).1;
                             let idx = id - BUTTON_BASE;
                             if let Some(btn) = card.spec.buttons.get(idx) {
                                 record(btn.action, &card.spec.context);
@@ -850,7 +850,7 @@ mod win {
                 WM_DESTROY => {
                     let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) {
-                        let card = guard.remove(pos);
+                        let card = guard.remove(pos).1;
                         DeleteObject(card.font_title);
                         DeleteObject(card.font_body);
                         DeleteObject(card.font_small);

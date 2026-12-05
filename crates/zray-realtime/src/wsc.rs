@@ -247,13 +247,14 @@ impl Drop for AmsiScanner {
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
-    use windows::core::{Interface, BSTR};
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, RPC_E_CHANGED_MODE,
+        COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Wmi::{
-        IWbemClassObject, IWbemEnumClassObject, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+        IWbemClassObject, IWbemEnumerator, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
         WBEM_FLAG_RETURN_IMMEDIATELY,
     };
 
@@ -296,7 +297,7 @@ mod windows_impl {
             )
             .map_err(|e| WscError::Com(format!("ConnectServer: {e}")))?;
 
-        let enumerator: IWbemEnumClassObject = services
+        let enumerator: IWbemEnumerator = services
             .ExecQuery(
                 &BSTR::from("WQL"),
                 &BSTR::from("SELECT * FROM AntiVirusProduct"),
