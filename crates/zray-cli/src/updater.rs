@@ -758,6 +758,7 @@ pub fn ps_quote(s: &str) -> String {
 }
 
 /// POSIX sh double-quote escaping (char-driven — no escape soup).
+#[cfg(any(not(windows), test))]
 pub fn sh_quote(s: &str) -> String {
     let bs = '\\';
     let mut out = String::from("\"");
@@ -821,6 +822,7 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Silent
 }
 
 /// POSIX relaunch waiter.
+#[cfg(any(not(windows), test))]
 pub fn waiter_sh(pid: u32, exe: &Path, args: &[String]) -> String {
     let dir = exe
         .parent()
