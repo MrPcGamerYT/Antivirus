@@ -647,7 +647,22 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
 
+    /// Win32 `DRAWITEMSTRUCT` (owner-drawn buttons).
     #[repr(C)]
+    struct DrawItemStruct {
+        ctl_type: u32,
+        ctl_id: u32,
+        item_id: u32,
+        item_action: u32,
+        item_state: u32,
+        hwnd_item: isize,
+        hdc: isize,
+        rc_item: RectW,
+        item_data: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
     struct RectW {
         left: i32,
         top: i32,
@@ -827,6 +842,7 @@ mod win {
     const WM_PAINT: u32 = 0x000F;
     const WM_TIMER: u32 = 0x0113;
     const WM_COMMAND: u32 = 0x0111;
+    const WM_DRAWITEM: u32 = 0x002B;
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
@@ -841,9 +857,16 @@ mod win {
     const SW_SHOWNOACTIVATE: i32 = 4;
     const SPI_GETWORKAREA: u32 = 0x0030;
     const DT_LEFT: u32 = 0x0000;
+    const DT_CENTER: u32 = 0x0001;
+    const DT_VCENTER: u32 = 0x0004;
+    const DT_SINGLELINE: u32 = 0x0020;
     const DT_WORDELLIPSIS: u32 = 0x00020000;
     const DT_END_ELLIPSIS: u32 = 0x00008000;
     const DT_NOPREFIX: u32 = 0x00000800;
+    const ODT_BUTTON: u32 = 1;
+    const ODA_DRAWITEM: u32 = 1;
+    const ODS_SELECTED: u32 = 0x0001;
+    const BS_OWNERDRAW: u32 = 0x0000_000B;
     const TRANSPARENT: i32 = 1;
     const PS_SOLID: i32 = 0;
     const NULL_BRUSH: i32 = 5;
@@ -858,11 +881,26 @@ mod win {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_ROUND: u32 = 2;
     const BUTTON_BASE: usize = 1000;
-    const COLOR_BG: u32 = rgb(0x0D, 0x11, 0x17);
-    const COLOR_BOX: u32 = rgb(0x16, 0x1B, 0x22);
-    const COLOR_BAR_BG: u32 = rgb(0x21, 0x26, 0x2D);
-    const COLOR_TEXT: u32 = rgb(0xC9, 0xD1, 0xD9);
-    const COLOR_DIM: u32 = rgb(0x8B, 0x94, 0x9E);
+    // Dashboard design tokens (gui.rs :root) — the toast must match the app.
+    const COLOR_BG: u32 = rgb(0x07, 0x0A, 0x12); // --bg     #070A12
+    const COLOR_BOX: u32 = rgb(0x0C, 0x12, 0x20); // --panel  #0C1220
+    const COLOR_LINE: u32 = rgb(0x1B, 0x25, 0x40); // --line   #1B2540
+    const COLOR_BAR_BG: u32 = COLOR_LINE;
+    const COLOR_TEXT: u32 = rgb(0xD7, 0xE1, 0xF5); // --txt    #D7E1F5
+    const COLOR_DIM: u32 = rgb(0x7C, 0x8D, 0xB0); // --dim    #7C8DB0
+    const COLOR_WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
+    const COLOR_WATERMARK: u32 = rgb(0x5F, 0x6E, 0x94);
+    // Dashboard button system (primary / ghost / danger)
+    const BTN_PRIMARY_BG: u32 = rgb(0x08, 0x3B, 0x44);
+    const BTN_PRIMARY_BD: u32 = rgb(0x17, 0x55, 0x6A);
+    const BTN_PRIMARY_TX: u32 = rgb(0xB9, 0xFF, 0xF4);
+    const BTN_GHOST_BG: u32 = rgb(0x0C, 0x15, 0x26);
+    const BTN_GHOST_BD: u32 = COLOR_LINE;
+    const BTN_GHOST_TX: u32 = COLOR_DIM;
+    const BTN_DANGER_BG: u32 = rgb(0x3A, 0x10, 0x20);
+    const BTN_DANGER_BD: u32 = rgb(0x7A, 0x20, 0x38);
+    const BTN_DANGER_TX: u32 = rgb(0xFF, 0xB3, 0xC0);
+    const RB_BADGE: &str = "🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:";
 
     const fn rgb(r: u8, g: u8, b: u8) -> u32 {
         r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
@@ -871,6 +909,16 @@ mod win {
     fn hex_accent(spec: &CardSpec) -> u32 {
         let (r, g, b) = hex_to_rgb(spec.kind.accent());
         rgb(r, g, b)
+    }
+
+    /// Accent of the card that owns a given action (pressed-button border).
+    fn hex_accent_from_action(_action: CardAction) -> u32 {
+        // Cards are single-accent; resolve from the live card state.
+        let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .first()
+            .map(|(_, c)| hex_accent(&c.spec))
+            .unwrap_or(rgb(0x00, 0xF5, 0xD4))
     }
 
     /// Live windows (for stacking) + per-window state.
@@ -975,6 +1023,110 @@ mod win {
                     0
                 }
                 WM_MOUSEMOVE => 0, // hover is polled in WM_TIMER (WS_EX_NOACTIVATE)
+                WM_DRAWITEM => {
+                    if l == 0 {
+                        return DefWindowProcW(hwnd, msg, w, l);
+                    }
+                    let di = &*(l as *const DrawItemStruct);
+                    if di.ctl_type != ODT_BUTTON
+                        || di.item_action != ODA_DRAWITEM
+                        || di.ctl_id < BUTTON_BASE as u32
+                    {
+                        return DefWindowProcW(hwnd, msg, w, l);
+                    }
+                    let idx = (di.ctl_id - BUTTON_BASE as u32) as usize;
+                    // Resolve the action → dashboard button variant.
+                    let action = {
+                        let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .iter()
+                            .find(|(h, _)| *h == hwnd)
+                            .and_then(|(_, c)| c.spec.buttons.get(idx))
+                            .map(|b| b.action)
+                    };
+                    let Some(action) = action else {
+                        return DefWindowProcW(hwnd, msg, w, l);
+                    };
+                    let (bg, bd, tx) = match action {
+                        CardAction::Quarantine | CardAction::Shred | CardAction::AbortInstaller => {
+                            (BTN_DANGER_BG, BTN_DANGER_BD, BTN_DANGER_TX)
+                        }
+                        CardAction::AllowWhitelist
+                        | CardAction::AllowInstall
+                        | CardAction::TrustOptimizer
+                        | CardAction::RestoreAllow => (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX),
+                        _ => (BTN_GHOST_BG, BTN_GHOST_BD, BTN_GHOST_TX),
+                    };
+                    let selected = (di.item_state & ODS_SELECTED) != 0;
+                    let (fill, border, text) = if selected {
+                        let accent = hex_accent_from_action(action);
+                        (bg, accent, COLOR_WHITE)
+                    } else {
+                        (bg, bd, tx)
+                    };
+                    {
+                        let hdc = di.hdc;
+                        let rc = di.rc_item;
+                        let brush = CreateSolidBrush(fill);
+                        let pen = CreatePen(PS_SOLID, 2, border);
+                        let old_brush = SelectObject(hdc, brush);
+                        let old_pen = SelectObject(hdc, pen);
+                        RoundRect(
+                            hdc,
+                            rc.left,
+                            rc.top,
+                            rc.right,
+                            rc.bottom,
+                            8,
+                            8,
+                        );
+                        SelectObject(hdc, old_pen);
+                        SelectObject(hdc, old_brush);
+                        DeleteObject(pen);
+                        DeleteObject(brush);
+                        // Label
+                        let card_label = {
+                            let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+                            guard
+                                .iter()
+                                .find(|(h, _)| *h == hwnd)
+                                .and_then(|(_, c)| c.spec.buttons.get(idx))
+                                .map(|b| wide(b.label))
+                                .unwrap_or_default()
+                        };
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(hdc, text);
+                        // font_body lives on the card state.
+                        let font = {
+                            let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+                            guard
+                                .iter()
+                                .find(|(h, _)| *h == hwnd)
+                                .map(|(_, c)| c.font_body)
+                                .unwrap_or(0)
+                        };
+                        if font != 0 {
+                            SelectObject(hdc, font);
+                        }
+                        let mut tr = RectW {
+                            left: rc.left + 4,
+                            top: rc.top,
+                            right: rc.right - 4,
+                            bottom: rc.bottom,
+                        };
+                        DrawTextW(
+                            hdc,
+                            card_label.as_ptr(),
+                            -1,
+                            &mut tr,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        if font != 0 {
+                            SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
+                        }
+                    }
+                    1
+                }
                 WM_COMMAND => {
                     let id = w & 0xFFFF;
                     if id >= BUTTON_BASE {
@@ -1235,7 +1387,7 @@ mod win {
                     0,
                     name.as_ptr(),
                     label.as_ptr(),
-                    WS_CHILD | WS_VISIBLE | 0x0000_0001, /*BS_DEFPUSHBUTTON*/
+                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                     bx,
                     by,
                     btn_w,
@@ -1334,7 +1486,9 @@ mod win {
                 DT_LEFT | DT_WORDELLIPSIS | DT_NOPREFIX,
             );
 
-            // Exact-cause box (#161B22).
+            // Exact-cause box — the dashboard's .exact-reason-highlight:
+            // panel fill, 1px --line border, 4px accent left bar, badge line,
+            // then the cause in white.
             let box_rect = RectW {
                 left: 14,
                 top: 68,
@@ -1344,14 +1498,49 @@ mod win {
             let bx = CreateSolidBrush(COLOR_BOX);
             FillRect(hdc, &box_rect, bx);
             DeleteObject(bx);
-            let mut cause_rect = RectW {
-                left: 24,
+            let line_pen = CreatePen(PS_SOLID, 1, COLOR_LINE);
+            let old_pen = SelectObject(hdc, line_pen);
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            RoundRect(hdc, 14, 68, w - 14, h - 52, 10, 10);
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(line_pen);
+            // Accent left bar (4px, severity color).
+            let stripe = RectW {
+                left: 15,
+                top: 69,
+                right: 19,
+                bottom: h - 53,
+            };
+            let sb = CreateSolidBrush(accent);
+            FillRect(hdc, &stripe, sb);
+            DeleteObject(sb);
+            // Badge line.
+            let mut badge_rect = RectW {
+                left: 26,
                 top: 74,
+                right: w - 24,
+                bottom: 90,
+            };
+            let badge = wide(RB_BADGE);
+            SetTextColor(hdc, accent);
+            SelectObject(hdc, card.font_small);
+            DrawTextW(
+                hdc,
+                badge.as_ptr(),
+                -1,
+                &mut badge_rect,
+                DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            // Cause text (dashboard .rb-text: white, 600).
+            let mut cause_rect = RectW {
+                left: 26,
+                top: 94,
                 right: w - 24,
                 bottom: h - 58,
             };
             let cause = wide(&card.spec.cause);
-            SetTextColor(hdc, COLOR_DIM);
+            SetTextColor(hdc, COLOR_WHITE);
             SelectObject(hdc, card.font_body);
             DrawTextW(
                 hdc,
@@ -1369,7 +1558,7 @@ mod win {
                 bottom: h - 32,
             };
             let wm = wide(WATERMARK);
-            SetTextColor(hdc, rgb(0x30, 0x36, 0x3D));
+            SetTextColor(hdc, COLOR_WATERMARK);
             SelectObject(hdc, card.font_small);
             DrawTextW(hdc, wm.as_ptr(), -1, &mut wm_rect, DT_LEFT | DT_NOPREFIX);
             // Best-effort DC cleanup: re-select the default stock font.

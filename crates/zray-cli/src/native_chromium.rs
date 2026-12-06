@@ -1510,17 +1510,18 @@ pub const NOTIFY_POPUP_HTML: &str = r##"<!DOCTYPE html>
 <title>Z-Ray Notification</title>
 <link rel="icon" type="image/png" sizes="512x512" href="/icon.png"/>
 <style>
-:root{--bg:#080C16;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
---accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981}
+/* Design tokens — identical to the Z-Ray dashboard (:root in gui.rs) */
+:root{--bg:#070A12;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
+--accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981;
+--reason:#00D8FF}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:radial-gradient(620px 420px at 85% -15%,#0E1A33 0%,var(--bg) 62%);
-color:var(--txt);font:13px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden;
+color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden;
 display:flex;padding:8px}
 #card{flex:1;display:flex;flex-direction:column;gap:8px;
-background:rgba(8,12,22,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-border:1px solid var(--line);border-radius:14px;padding:12px 14px 15px;
-box-shadow:0 18px 50px rgba(0,0,0,.6),0 0 26px rgba(0,245,212,.07);
+background:var(--panel);border:1px solid var(--line);border-radius:14px;
+padding:14px 16px 16px;box-shadow:0 18px 50px rgba(0,0,0,.55);
 position:relative;transform:translateX(30px);opacity:0;will-change:transform,opacity;
 transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 #card.in{transform:translateY(0);opacity:1}
@@ -1530,30 +1531,43 @@ transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 filter:drop-shadow(0 0 8px rgba(0,245,212,.5));animation:glow 2.2s infinite ease-in-out}
 @keyframes glow{0%,100%{filter:drop-shadow(0 0 5px rgba(0,245,212,.3))}
 50%{filter:drop-shadow(0 0 14px rgba(0,187,249,.8))}}
-.badge{font-size:10px;letter-spacing:.8px;color:var(--accent);border:1px solid #1E3A5F;
-background:#0B1426;padding:3px 8px;border-radius:99px;white-space:nowrap}
+.badge{font-size:11px;font-weight:700;letter-spacing:.6px;color:var(--accent);
+border:1px solid #1E3A5F;background:#0B1426;padding:3px 9px;border-radius:99px;white-space:nowrap}
 .sp{flex:1}
-#pill{font-size:11px;color:var(--dim);border:1px solid var(--line);background:#0B1426;
-padding:3px 9px;border-radius:99px;font-variant-numeric:tabular-nums}
-.x{width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:#101830;
+#pill{font-size:11.5px;color:var(--dim);border:1px solid var(--line);background:#0B1426;
+padding:3px 10px;border-radius:99px;font-variant-numeric:tabular-nums}
+.x{width:28px;height:26px;border-radius:8px;border:1px solid var(--line);background:#101830;
 color:var(--dim);cursor:pointer;font-size:13px}
 .x:hover{color:var(--txt);border-color:#2A3B66}
-#hdr{font-size:14px;font-weight:700}
-#path{font-size:10.5px;color:var(--dim);word-break:break-all}
-.rbadge{font-size:10px;font-weight:700;letter-spacing:.6px;color:var(--accent);
-border-left:4px solid var(--accent);background:rgba(255,255,255,.03);padding:5px 9px;
-border-radius:0 8px 8px 0}
-.exact-reason-highlight{border-left:4px solid var(--accent)}
-mark.reason-chip{background:rgba(0,245,212,.16);color:#fff;border:1px solid var(--accent);
-border-radius:6px;padding:0 6px;font-family:ui-monospace,monospace;font-weight:600}
-#cause{border-left:4px solid var(--accent);background:#0A1120;border-radius:0 10px 10px 0;
-padding:8px 10px;color:#FFFFFF;font-weight:600;font-size:14px;max-height:66px;overflow:auto}
-.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
-.btns button{flex:1 1 calc(50% - 6px);border:1px solid #1E3A5F;
-background:linear-gradient(180deg,#101B33,#0C1424);color:var(--txt);padding:7px 8px;
-border-radius:9px;cursor:pointer;font-size:11.5px}
-.btns button:hover{border-color:var(--accent);color:var(--accent)}
-#st{font-size:10.5px;color:var(--dim);min-height:13px}
+#hdr{font-size:15px;font-weight:650;color:var(--reason)}
+#path{font-size:11.5px;color:var(--dim);word-break:break-all}
+/* Exact replica of the dashboard's .exact-reason-highlight banner */
+.exact-reason-highlight{position:relative;background:rgba(10,16,32,.92);
+border:1px solid var(--reason,#00D8FF);border-left:4px solid var(--reason,#00D8FF);
+border-radius:0 12px 12px 0;padding:10px 12px;
+box-shadow:0 0 16px rgba(0,0,0,.35),0 0 12px color-mix(in srgb,var(--reason,#00D8FF) 25%,transparent)}
+.exact-reason-highlight.sev-malware{--reason:#FF3B5C}
+.exact-reason-highlight.sev-patcher{--reason:#F5A623}
+.exact-reason-highlight.sev-optimizer{--reason:#00D8FF}
+.exact-reason-highlight.sev-clean{--reason:#10B981}
+.exact-reason-highlight .rb-badge{display:block;font-size:11px;font-weight:700;
+letter-spacing:.7px;color:var(--reason,#00D8FF);margin-bottom:6px}
+.exact-reason-highlight .rb-text{font-size:14px;font-weight:600;color:#FFF;
+white-space:pre-wrap;word-break:break-word;max-height:72px;overflow:auto}
+mark.reason-chip{background:color-mix(in srgb,var(--reason,#00D8FF) 24%,#0A1020);color:#FFF;
+border:1px solid var(--reason,#00D8FF);border-radius:6px;padding:1px 7px;font-weight:600;
+font-size:12.5px;margin:0 2px;font-family:ui-monospace,monospace}
+/* Dashboard button system: primary / ghost / danger */
+.btns{display:flex;flex-wrap:wrap;gap:7px;margin-top:auto}
+.btns button{flex:1 1 calc(50% - 7px);border-radius:9px;padding:8px 10px;cursor:pointer;
+font-size:12.5px;background:linear-gradient(135deg,#083B44,#0A4A66);
+border:1px solid #17556A;color:#B9FFF4}
+.btns button:hover{border-color:var(--accent);color:#FFF}
+.btns button.ghost{background:#0C1526;border-color:var(--line);color:var(--dim)}
+.btns button.ghost:hover{color:var(--txt);border-color:#2A3B66}
+.btns button.danger{background:#3A1020;border-color:#7A2038;color:#FFB3C0}
+.btns button.danger:hover{border-color:var(--danger);color:#FFF}
+#st{font-size:11.5px;color:var(--dim);min-height:14px}
 #bar{position:absolute;left:0;bottom:0;height:3px;width:100%;
 border-radius:0 0 14px 14px;overflow:hidden;background:#0A1120}
 #bar i{display:block;height:100%;width:100%;
@@ -1571,8 +1585,10 @@ background:linear-gradient(90deg,var(--accent),var(--accent2))}
   </div>
   <div id="hdr">…</div>
   <div id="path"></div>
-  <div class="rbadge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</div>
-  <div id="cause" class="exact-reason-highlight">…</div>
+  <div id="cause" class="exact-reason-highlight">
+    <span class="rb-badge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</span>
+    <div class="rb-text" id="causeText">…</div>
+  </div>
   <div class="btns" id="btns"></div>
   <div id="st"></div>
   <div id="bar"><i id="fill"></i></div>
@@ -1582,13 +1598,16 @@ const $=id=>document.getElementById(id);
 let card=null,seq=0,hold=8000,remain=8000,paused=false,last=0,done=false,raf=null;
 const DEMO={seq:-1,kind:'threat',accent:'#FF3B5C',
  header:'⚡ Z-RAY ALERT: THREAT INTERCEPTED',
- path:'C:\\Users\\you\\Downloads\\fake_crack.bat',
+ path:'C:\\\\Users\\\\you\\\\Downloads\\\\fake_crack.bat',
  cause:'Pretends to be a patcher, but secretly extracts browser passwords to a Discord Webhook.',
  hold_ms:15000,context:'demo',buttons:[
  {label:'✅ Allow & Trust',action:'AllowWhitelist'},
  {label:'↩️ Undo Registry Key',action:'UndoRegistryKey'},
  {label:'🗄️ Quarantine',action:'Quarantine'},
  {label:'🔎 Inspect in Z-Ray',action:'OpenFull'}]};
+const SEV={'#FF3B5C':'sev-malware','#F5A623':'sev-patcher','#00D8FF':'sev-optimizer','#10B981':'sev-clean'};
+const DANGER={'Quarantine','Shred','AbortInstaller'};
+const GHOST={'UndoRegistryKey','UndoInstallerChanges','OpenFull','Quarantined'};
 async function post(u,b){try{const r=await fetch(u,{method:'POST',
  headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  return await r.json()}catch(e){return {ok:false,error:String(e)}}}
@@ -1599,18 +1618,23 @@ async function pull(){try{
  }catch(e){}}
 function render(c){
  card=c;if(c.seq>0)seq=c.seq;hold=c.hold_ms||8000;remain=hold;done=false;paused=false;
+ const ac=c.accent||'#00F5D4';
+ document.documentElement.style.setProperty('--reason',ac);
+ $('card').style.borderColor=ac;
  $('hdr').textContent=c.header||'';
- $('hdr').style.color=c.accent||'var(--accent)';
- $('card').style.borderColor=c.accent||'var(--line)';
  $('path').textContent=c.path||'';
- $('cause').innerHTML=(c.cause||'—').replace(/[&<>"]/g,ch=>
- ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]))
- .replace(/"([^"]{3,60})"/g,'<mark class="reason-chip">$1</mark>');
+ const cause=$('cause');
+ cause.className='exact-reason-highlight '+(SEV[ac.toUpperCase()]||'sev-optimizer');
+ $('causeText').innerHTML=(c.cause||'—').replace(/[&<>\"]/g,ch=>
+ ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[ch]))
+ .replace(/\"([^\"]{3,60})\"/g,'<mark class="reason-chip">$1</mark>');
  $('pill').textContent=Math.max(1,Math.round(hold/1000))+'s';
  $('st').textContent='';
  const bt=$('btns');bt.innerHTML='';
  (c.buttons||[]).forEach(b=>{const el=document.createElement('button');
-  el.textContent=b.label;el.onclick=()=>act(b.action);bt.appendChild(el)});
+  el.textContent=b.label;
+  el.className=DANGER.has(b.action)?'danger':(GHOST.has(b.action)?'ghost':'');
+  el.onclick=()=>act(b.action);bt.appendChild(el)});
  const el=$('card');el.classList.remove('in','out');
  requestAnimationFrame(()=>requestAnimationFrame(()=>el.classList.add('in')));
  last=performance.now();if(!raf)raf=requestAnimationFrame(tick);}
