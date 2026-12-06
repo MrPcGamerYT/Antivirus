@@ -180,6 +180,39 @@ pub fn menu_items() -> Vec<MenuItem> {
     ]
 }
 
+// ---------------------------------------------------------------------------
+// Open-dashboard hook — `zray gui` / the desktop entry register a callback
+// that re-opens or focuses the main window in-process. Without a hook
+// (standalone `zray tray`) a fresh `zray gui` process is spawned instead.
+// ---------------------------------------------------------------------------
+
+type OpenHook = Box<dyn Fn() + Send + Sync>;
+
+fn open_hook() -> &'static std::sync::Mutex<Option<OpenHook>> {
+    static HOOK: std::sync::OnceLock<std::sync::Mutex<Option<OpenHook>>> =
+        std::sync::OnceLock::new();
+    HOOK.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Register the "open/focus the dashboard window" action (Phase 5 §1.2).
+pub fn set_open_dashboard_hook<F: Fn() + Send + Sync + 'static>(f: F) {
+    *open_hook().lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+}
+
+/// Run the registered hook; returns false when none is registered.
+/// (Windows tray host only — the non-Windows tray is a console stub.)
+#[cfg(windows)]
+pub(crate) fn fire_open_dashboard_hook() -> bool {
+    let guard = open_hook().lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(f) => {
+            f();
+            true
+        }
+        None => false,
+    }
+}
+
 /// Resolve a menu command id.
 pub fn command_for_id(id: u32) -> Option<u32> {
     menu_items()
@@ -447,6 +480,7 @@ mod win {
     const NIF_TIP: u32 = 0x4;
     const WM_APP_TRAY: u32 = 0x8000 + 42;
     const WM_RBUTTONUP: u32 = 0x0204;
+    const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_COMMAND: u32 = 0x0111;
     const WM_TIMER: u32 = 0x0113;
@@ -629,8 +663,14 @@ mod win {
         unsafe {
             match msg {
                 WM_APP_TRAY => match l as u32 {
-                    WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
+                    WM_RBUTTONUP => {
                         show_menu(hwnd);
+                        0
+                    }
+                    // Phase 5 §1.2: left single/double click re-opens or
+                    // focuses the main window (never steals focus passively).
+                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                        open_dashboard();
                         0
                     }
                     _ => DefWindowProcW(hwnd, msg, w, l),
@@ -733,30 +773,59 @@ mod win {
         }
     }
 
+    /// Open (or focus) the main window: in-process hook when the dashboard
+    /// is serving here, otherwise spawn a fresh `zray gui`.
+    fn open_dashboard() {
+        if crate::tray::fire_open_dashboard_hook() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap_or_default();
+        let mut c = std::process::Command::new(&exe);
+        c.arg("gui");
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let _ = c.spawn();
+    }
+
     fn handle_command(id: u32) {
         let Some(ctrl) = control() else {
             return;
         };
         let exe = std::env::current_exe().unwrap_or_default();
         let spawn = |args: &[&str]| {
-            let _ = std::process::Command::new(&exe).args(args).spawn();
+            let mut c = std::process::Command::new(&exe);
+            c.args(args);
+            {
+                use std::os::windows::process::CommandExt;
+                c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let _ = c.spawn();
         };
         match id {
-            menu_id::OPEN_DASHBOARD => spawn(&["gui"]),
+            menu_id::OPEN_DASHBOARD => open_dashboard(),
             menu_id::OPEN_VAULT => spawn(&["quarantine", "list"]),
             menu_id::QUICK_SCAN_MEMORY => spawn(&["scan-memory"]),
             menu_id::SCAN_FILE => {
                 // Portable file picker via PowerShell WinForms dialog.
                 let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz|All files|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
-                if let Ok(out) = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", script])
-                    .output()
+                let mut ps = std::process::Command::new("powershell");
+                ps.args(["-NoProfile", "-Command", script]);
                 {
+                    use std::os::windows::process::CommandExt;
+                    ps.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                if let Ok(out) = ps.output() {
                     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
                     if !path.is_empty() {
-                        let _ = std::process::Command::new(&exe)
-                            .args(["scan", &path])
-                            .spawn();
+                        let mut c = std::process::Command::new(&exe);
+                        c.args(["scan", &path]);
+                        {
+                            use std::os::windows::process::CommandExt;
+                            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                        }
+                        let _ = c.spawn();
                     }
                 }
             }

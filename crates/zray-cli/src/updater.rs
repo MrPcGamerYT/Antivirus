@@ -176,10 +176,14 @@ pub fn target_asset_name() -> &'static str {
 
 pub fn http_get(url: &str) -> Result<String, String> {
     // curl ships with Windows 10+ and every Linux/macOS dev box.
-    if let Ok(out) = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "30", url])
-        .output()
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-fsSL", "--max-time", "30", url]);
+    #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Ok(out) = curl.output() {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
@@ -191,10 +195,13 @@ pub fn http_get(url: &str) -> Result<String, String> {
     #[cfg(windows)]
     {
         let script = format!("(Invoke-WebRequest -UseBasicParsing -Uri '{url}').Content");
-        if let Ok(out) = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()
+        let mut ps = std::process::Command::new("powershell");
+        ps.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         {
+            use std::os::windows::process::CommandExt;
+            ps.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        if let Ok(out) = ps.output() {
             if out.status.success() {
                 return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
             }
@@ -206,10 +213,16 @@ pub fn http_get(url: &str) -> Result<String, String> {
 }
 
 pub fn download_to(url: &str, dest: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "300", "-o"])
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-fsSL", "--max-time", "300", "-o"])
         .arg(dest)
-        .arg(url)
+        .arg(url);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = curl
         .output()
         .map_err(|e| format!("cannot launch curl: {e}"))?;
     if !out.status.success() {
@@ -241,8 +254,14 @@ pub struct LatestRelease {
 /// Like [`http_get`] but tolerates HTTP error statuses so JSON error
 /// bodies (GitHub API `message` field) reach the parser.
 pub fn http_get_lenient(url: &str) -> Result<String, String> {
-    let out = std::process::Command::new("curl")
-        .args(["-sSL", "--max-time", "30", url])
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-sSL", "--max-time", "30", url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = curl
         .output()
         .map_err(|e| format!("cannot launch curl: {e}"))?;
     if out.status.success() {

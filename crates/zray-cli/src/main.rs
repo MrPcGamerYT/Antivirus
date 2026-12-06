@@ -10,6 +10,10 @@
 //! Exit codes: `0` safe (incl. notices), `1` detection found, `3` runtime error
 //! (`2` is reserved by clap for usage errors).
 
+// Phase 5 §1.1: pure-GUI subsystem — Windows NEVER flashes a CMD window for
+// `zray.exe` / `zlag.exe`. Test builds keep the console for cargo-test output.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod gui;
 mod install;
 mod native_chromium;
@@ -939,21 +943,32 @@ fn default_tray_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Double-click entry (`zray.exe` with no arguments): hide the console,
-/// start the Z-Pulse animated tray + shield on a side thread, then serve
-/// the dashboard and open the native embedded-WebView2 main window. Fully
-/// standalone — no external browser is ever launched (Phase 5).
-#[cfg(windows)]
-fn desktop_launch() -> i32 {
-    native_chromium::hide_console_window();
+/// Start the Z-Pulse animated tray + real-time shield on a side thread
+/// (desktop entry and `zray gui`). When the tray loop ends normally —
+/// the `❌ Exit Z-Ray` menu item — the whole desktop app exits so no
+/// headless server is left behind. A shield start failure (code 3) only
+/// logs: the dashboard keeps running.
+fn start_zpulse_tray() {
     if let Err(e) = std::thread::Builder::new()
         .name("zray-tray".into())
         .spawn(|| {
-            let _ = cmd_tray(Vec::new());
+            let code = cmd_tray(Vec::new());
+            if code == 0 {
+                std::process::exit(0);
+            }
         })
     {
         eprintln!("zray tray thread: {e}");
     }
+}
+
+/// Double-click entry (`zray.exe` with no arguments): hide the console,
+/// start the Z-Pulse animated tray + shield, then serve the dashboard and
+/// open the native main window (Phase 5 §1.2).
+#[cfg(windows)]
+fn desktop_launch() -> i32 {
+    native_chromium::hide_console_window();
+    start_zpulse_tray();
     match gui::run(7878, true) {
         Ok(()) => 0,
         Err(e) => {
@@ -1402,6 +1417,46 @@ fn cmd_update(check_flag: bool, apply_flag: bool, reload_rules_flag: bool) -> i3
 }
 
 fn main() {
+    // Phase 5 §1.1: re-attach to the caller's console so CLI commands
+    // (`zray scan …`) still print when running as a windows-subsystem binary.
+    #[cfg(windows)]
+    unsafe {
+        extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+            fn CreateFileW(
+                name: *const u16,
+                access: u32,
+                share: u32,
+                sec: *mut std::ffi::c_void,
+                disp: u32,
+                flags: u32,
+                tmpl: isize,
+            ) -> isize;
+            fn SetStdHandle(std: u32, handle: isize) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            // Console attached: bind stdio to CONOUT$ so println!/eprintln!
+            // reach the parent terminal (GUI-subsystem processes start with
+            // NULL standard handles).
+            let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+            let h = CreateFileW(
+                name.as_ptr(),
+                0x4000_0000,
+                0x0000_0002,
+                std::ptr::null_mut(),
+                3,
+                0,
+                0,
+            );
+            if h != 0 && h != -1 {
+                const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
+                const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // (DWORD)-12
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
+                let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+            }
+        }
+    }
     updater::bootstrap_rules();
     // Phase 5 desktop entry: double-clicking `zray.exe` (no arguments)
     // hides the console, starts the Z-Pulse tray + shield, and opens the
@@ -1447,13 +1502,18 @@ fn main() {
             interval_ms,
         } => cmd_shield(paths, report_only, debounce_ms, interval_ms),
         Commands::TestVerdicts => cmd_test_verdicts(),
-        Commands::Gui { port, no_open } => match gui::run(port, !no_open) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("dashboard failed: {e:#}");
-                3
+        Commands::Gui { port, no_open } => {
+            // Phase 5 §1.2: `zray gui` = UI server + Z-Pulse tray & shield
+            // + Registry Sentry + (unless --no-open) the main native window.
+            start_zpulse_tray();
+            match gui::run(port, !no_open) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("dashboard failed: {e:#}");
+                    3
+                }
             }
-        },
+        }
         Commands::Tray { paths } => cmd_tray(paths),
         Commands::Update {
             check,

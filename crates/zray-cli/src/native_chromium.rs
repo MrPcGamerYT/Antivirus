@@ -22,10 +22,10 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 /// Main native window size (spec).
 #[cfg(windows)]
-pub const MAIN_W: i32 = 1200;
+pub const MAIN_W: i32 = 1240;
 /// Main native window size (spec).
 #[cfg(windows)]
-pub const MAIN_H: i32 = 780;
+pub const MAIN_H: i32 = 800;
 
 /// Title of the main native desktop window (also the focus-lookup token).
 #[cfg(windows)]
@@ -49,7 +49,6 @@ pub fn set_port(port: u16) {
 }
 
 /// Dashboard port registered by `zray gui` (0 = not running here).
-#[cfg(windows)]
 pub fn port() -> u16 {
     port_cell().load(Ordering::Relaxed)
 }
@@ -95,6 +94,21 @@ pub fn focus_existing_main_window() -> bool {
 #[cfg(windows)]
 pub fn show_desktop_error(msg: &str) {
     win::error_box(msg);
+}
+
+/// HTML titlebar window controls (`/api/window/{minimize,maximize,close,drag}`)
+/// — acts on whichever main window is live (embedded WebView2 HWND or the
+/// external `--app` Chromium fallback). Phase 5 §3.
+pub fn window_command(cmd: &str) -> bool {
+    #[cfg(windows)]
+    {
+        return win::window_command(cmd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -258,7 +272,6 @@ mod win {
             param: *mut c_void,
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn UpdateWindow(hwnd: isize) -> i32;
         fn PostQuitMessage(code: i32);
@@ -298,8 +311,22 @@ mod win {
             flip: isize,
             flags: u32,
         ) -> i32;
-        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
         fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn EnumWindows(cb: Option<extern "system" fn(isize, isize) -> i32>, lparam: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+        fn ReleaseCapture() -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
         fn IsZoomed(hwnd: isize) -> i32;
         fn TrackMouseEvent(ev: *mut TrackMouseEv) -> i32;
         fn OpenClipboard(owner: isize) -> i32;
@@ -401,9 +428,12 @@ mod win {
 
     const CLASS_NAME: &str = "ZRayNativeWindow";
     const GWLP_USERDATA: i32 = -21;
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
 
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_MINIMIZEBOX: u32 = 0x0002_0000;
     const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     const WS_SYSMENU: u32 = 0x0008_0000;
@@ -453,7 +483,14 @@ mod win {
 
     const KEY_READ: u32 = 0x20019;
     const KEY_WOW64_32KEY: u32 = 0x0200;
+    const KEY_WOW64_64KEY: u32 = 0x0100;
     const REG_SZ: u32 = 1;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
 
     /// Custom titlebar height (webview bounds start below it).
     const TB_H: i32 = 36;
@@ -723,6 +760,267 @@ mod win {
             .to_string()
     }
 
+    // ------------- external `--app` Chromium fallback (hybrid) -------------
+
+    /// HWND of the external `--app` window (0 = none).
+    static EXTERNAL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    fn env_dir(name: &str) -> Option<PathBuf> {
+        std::env::var_os(name).map(PathBuf::from)
+    }
+
+    /// Registry `App Paths` lookup (HKLM, default value = full path).
+    fn app_paths(exe: &str) -> Option<PathBuf> {
+        let sub = wide(&format!(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
+        ));
+        let mut hkey: usize = 0;
+        let rc = unsafe {
+            RegOpenKeyExW(
+                0x8000_0002,
+                sub.as_ptr(),
+                0,
+                KEY_READ | KEY_WOW64_64KEY,
+                &mut hkey,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let mut ty: u32 = 0;
+        let mut len: u32 = 0;
+        let empty = wide("");
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                empty.as_ptr(),
+                std::ptr::null_mut(),
+                &mut ty,
+                std::ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if rc != 0 || len == 0 || len > 4096 || ty != REG_SZ {
+            unsafe {
+                RegCloseKey(hkey);
+            }
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                empty.as_ptr(),
+                std::ptr::null_mut(),
+                &mut ty,
+                buf.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc != 0 {
+            return None;
+        }
+        buf.truncate(len as usize);
+        let units: Vec<u16> = buf
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let s = String::from_utf16_lossy(&units);
+        let p = PathBuf::from(s.trim_matches('\0'));
+        if p.is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    }
+
+    /// Installed Chromium-family browser (Edge / Chrome / Brave) for the
+    /// hybrid fallback when the WebView2 runtime is absent.
+    fn find_browser() -> Option<PathBuf> {
+        let pf86 = env_dir("ProgramFiles(x86)");
+        let pf = env_dir("ProgramFiles");
+        let local = env_dir("LOCALAPPDATA");
+        let mut cands: Vec<PathBuf> = Vec::new();
+        let mut push = |base: &Option<PathBuf>, rel: &str| {
+            if let Some(b) = base {
+                cands.push(b.join(rel));
+            }
+        };
+        for rel in [
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"Google\Chrome\Application\chrome.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+        ] {
+            push(&pf86, rel);
+            push(&pf, rel);
+            push(&local, rel);
+        }
+        for cand in cands {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        for exe in ["msedge.exe", "chrome.exe", "brave.exe"] {
+            if let Some(p) = app_paths(exe) {
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    thread_local! {
+        static FIND_TOKEN: std::cell::RefCell<String> =
+            std::cell::RefCell::new(String::new());
+        static FOUND: std::cell::RefCell<Vec<isize>> = std::cell::RefCell::new(Vec::new());
+    }
+
+    extern "system" fn enum_cb(hwnd: isize, _lparam: isize) -> i32 {
+        unsafe {
+            let skip = EXTERNAL_SKIP.with(|s| s.get());
+            if skip != 0 && hwnd == skip {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len > 0 && len < 512 {
+                let mut buf = vec![0u16; len as usize + 1];
+                let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if got > 0 {
+                    let title = String::from_utf16_lossy(&buf[..got as usize]);
+                    FIND_TOKEN.with(|t| {
+                        if title.contains(t.borrow().as_str()) {
+                            FOUND.with(|f| f.borrow_mut().push(hwnd));
+                        }
+                    });
+                }
+            }
+        }
+        1
+    }
+
+    thread_local! {
+        static EXTERNAL_SKIP: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// All top-level windows whose title contains `token` (optionally
+    /// skipping our own native HWND so the external `--app` window is found).
+    fn find_windows(token: &str, skip: isize) -> Vec<isize> {
+        FIND_TOKEN.with(|t| *t.borrow_mut() = token.to_string());
+        FOUND.with(|f| f.borrow_mut().clear());
+        EXTERNAL_SKIP.with(|s| s.set(skip));
+        unsafe {
+            EnumWindows(Some(enum_cb), 0);
+        }
+        FOUND.with(|f| f.borrow().clone())
+    }
+
+    /// The main window to act on: visible first, then the external
+    /// fallback, then any match.
+    fn main_hwnd() -> Option<isize> {
+        let wins = find_windows(MAIN_WINDOW_TITLE, 0);
+        if wins.is_empty() {
+            return None;
+        }
+        wins.iter()
+            .copied()
+            .find(|h| unsafe { IsWindowVisible(*h) != 0 })
+            .or_else(|| {
+                let e = EXTERNAL_HWND.load(Ordering::SeqCst);
+                if e != 0 && wins.contains(&e) {
+                    Some(e)
+                } else {
+                    None
+                }
+            })
+            .or(Some(wins[0]))
+    }
+
+    /// Frameless style-strip for the external `--app` window (spec §2):
+    /// `WS_POPUP | WS_THICKFRAME | WS_VISIBLE`, dark DWM frame, rounded
+    /// corners, `zray.ico`, centered at MAIN_W x MAIN_H.
+    unsafe fn style_external_main(hwnd: isize) {
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) as isize,
+        );
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !WS_EX_APPWINDOW as isize);
+        apply_dark_mode(hwnd);
+        let icon = load_shared_icon();
+        if icon != 0 {
+            SendMessageW(hwnd, WM_SETICON, 1, icon);
+            SendMessageW(hwnd, WM_SETICON, 0, icon);
+        }
+        let x = (GetSystemMetrics(SM_CXSCREEN) - MAIN_W) / 2;
+        let y = (GetSystemMetrics(SM_CYSCREEN) - MAIN_H) / 2;
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            MAIN_W,
+            MAIN_H,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+    }
+
+    /// Hybrid fallback: launch `url` in an external Chromium-family `--app`
+    /// window (CREATE_NO_WINDOW, isolated profile) and style-strip it to a
+    /// frameless native window. Returns false when no browser is installed
+    /// (caller keeps the GDI canvas as the last resort).
+    fn spawn_external_main(url: &str, native_hwnd: isize) -> bool {
+        use std::process::Command;
+        let Some(exe) = find_browser() else {
+            return false;
+        };
+        let profile = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("ZRay")
+            .join("ChromiumProfile");
+        let mut cmd = Command::new(&exe);
+        cmd.arg(format!("--app={url}"))
+            .arg(format!("--window-size={MAIN_W},{MAIN_H}"))
+            .arg("--new-window")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check");
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if cmd.spawn().is_err() {
+            return false;
+        }
+        let token = MAIN_WINDOW_TITLE.to_string();
+        let _ = std::thread::Builder::new()
+            .name("zray-chromium-hook".into())
+            .spawn(move || {
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let wins = find_windows(&token, native_hwnd);
+                    if let Some(h) = wins.first().copied() {
+                        unsafe {
+                            style_external_main(h);
+                        }
+                        EXTERNAL_HWND.store(h, Ordering::SeqCst);
+                        // The embedded shell bows out — the external window
+                        // is now the main UI.
+                        unsafe {
+                            ShowWindow(native_hwnd, SW_HIDE);
+                        }
+                        return;
+                    }
+                }
+            });
+        true
+    }
+
     // --------------------------- WebView2 host ----------------------------
 
     const IID_IUNKNOWN: Guid = Guid {
@@ -938,9 +1236,11 @@ mod win {
                     st.ctrl = arg;
                     com_addref(arg);
                     let (cw, chh) = client_size(h.hwnd);
+                    // Full-client bounds: the dashboard draws its own
+                    // titlebar (§3); native GDI chrome shows only in fallback.
                     let bounds = Rect {
                         left: 0,
-                        top: TB_H,
+                        top: 0,
                         right: cw.max(0),
                         bottom: chh.max(0),
                     };
@@ -1038,16 +1338,30 @@ mod win {
     unsafe fn webview_start(hwnd: isize, st: &mut HostState) {
         st.status = "starting";
         st.detail.clear();
+        // Hybrid (Phase 5): embedded WebView2 first; when the runtime is
+        // missing, fall back to an external `--app` Chromium window instead
+        // of the GDI canvas (canvas remains the last resort if both fail).
         let Some(dll) = find_webview2_dll() else {
-            st.status = "no-runtime";
-            st.detail = "EmbeddedBrowserWebView.dll not found (WebView2 runtime missing)".into();
+            if spawn_external_main(&st.url, hwnd) {
+                st.status = "external";
+                st.detail = "WebView2 runtime not found — standalone Chromium window".into();
+            } else {
+                st.status = "no-runtime";
+                st.detail =
+                    "EmbeddedBrowserWebView.dll not found (WebView2 runtime missing)".into();
+            }
             return;
         };
         let wd = wide(&dll.display().to_string());
         let hmod = LoadLibraryW(wd.as_ptr());
         if hmod == 0 {
-            st.status = "no-runtime";
-            st.detail = format!("failed to load {}", dll.display());
+            if spawn_external_main(&st.url, hwnd) {
+                st.status = "external";
+                st.detail = "WebView2 DLL load failed — standalone Chromium window".into();
+            } else {
+                st.status = "no-runtime";
+                st.detail = format!("failed to load {}", dll.display());
+            }
             return;
         }
         st.hmod = hmod;
@@ -1056,8 +1370,13 @@ mod win {
             b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr(),
         );
         if proc == 0 {
-            st.status = "failed";
-            st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
+            if spawn_external_main(&st.url, hwnd) {
+                st.status = "external";
+                st.detail = "WebView2 entrypoint missing — standalone Chromium window".into();
+            } else {
+                st.status = "failed";
+                st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
+            }
             return;
         }
         let ud = wide(&user_data_dir());
@@ -1235,6 +1554,7 @@ mod win {
         );
         let (msg, col) = match st.status {
             "starting" => ("Starting embedded Chromium (WebView2)…", COL_ACCENT),
+            "external" => ("Launching standalone Chromium window…", COL_ACCENT),
             "no-runtime" => ("WebView2 runtime not found — static canvas mode", COL_RED),
             _ => ("WebView2 failed to start", COL_RED),
         };
@@ -1301,7 +1621,9 @@ mod win {
         if !sp.is_null() && hdc != 0 {
             let st = &*sp;
             let (w, h) = client_size(hwnd);
-            if w > 0 && h > 0 {
+            // When WebView2 is ready the child covers the full client (the
+            // HTML titlebar is THE titlebar) — nothing native to draw.
+            if st.status != "ready" && w > 0 && h > 0 {
                 let bi = BitmapInfoHeader {
                     bi_size: 40,
                     bi_width: w,
@@ -1316,18 +1638,14 @@ mod win {
                     let mem = CreateCompatibleDC(hdc);
                     let old = SelectObject(mem, dib);
                     draw_titlebar(mem, w, st);
-                    if st.status != "ready" {
-                        draw_canvas(mem, w, h, st);
-                    }
+                    draw_canvas(mem, w, h, st);
                     BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
                     SelectObject(mem, old);
                     DeleteDC(mem);
                     DeleteObject(dib);
                 } else {
                     draw_titlebar(hdc, w, st);
-                    if st.status != "ready" {
-                        draw_canvas(hdc, w, h, st);
-                    }
+                    draw_canvas(hdc, w, h, st);
                 }
             }
         }
@@ -1415,7 +1733,7 @@ mod win {
                                 st.ctrl,
                                 Rect {
                                     left: 0,
-                                    top: TB_H,
+                                    top: 0,
                                     right: rc.right,
                                     bottom: rc.bottom,
                                 },
@@ -1513,7 +1831,8 @@ mod win {
                     let (cw, ch) = client_size(hwnd);
                     if y < TB_H {
                         if x >= cw - BTN_W {
-                            DestroyWindow(hwnd);
+                            // ✕ closes to tray — the shield keeps running.
+                            ShowWindow(hwnd, SW_HIDE);
                         } else if x >= cw - 2 * BTN_W {
                             if IsZoomed(hwnd) != 0 {
                                 ShowWindow(hwnd, SW_RESTORE);
@@ -1556,7 +1875,8 @@ mod win {
                 WM_SYSCOMMAND => {
                     let cmd = w & 0xFFF0;
                     if cmd == SC_CLOSE {
-                        DestroyWindow(hwnd);
+                        // Close-to-tray (Phase 5 §1.2): hide, keep serving.
+                        ShowWindow(hwnd, SW_HIDE);
                         0
                     } else if cmd == SC_KEYMENU {
                         0
@@ -1648,15 +1968,44 @@ mod win {
     }
 
     pub(super) fn focus_existing() -> bool {
+        let Some(h) = main_hwnd() else {
+            return false;
+        };
         unsafe {
-            let t = wide(MAIN_WINDOW_TITLE);
-            let h = FindWindowW(std::ptr::null(), t.as_ptr());
-            if h == 0 {
-                return false;
-            }
             ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
-            true
+        }
+        true
+    }
+
+    /// HTML titlebar controls (§3): minimize / maximize / close-to-tray /
+    /// interactive drag. Targets whichever main window is live (embedded
+    /// WebView2 HWND or the external `--app` fallback).
+    pub(super) fn window_command(cmd: &str) -> bool {
+        let Some(h) = main_hwnd() else {
+            return false;
+        };
+        if unsafe { IsWindow(h) } == 0 {
+            return false;
+        }
+        unsafe {
+            match cmd {
+                "minimize" => ShowWindow(h, SW_MINIMIZE) != 0,
+                "maximize" => {
+                    if IsZoomed(h) != 0 {
+                        ShowWindow(h, SW_RESTORE);
+                    } else {
+                        ShowWindow(h, SW_MAXIMIZE);
+                    }
+                    true
+                }
+                "close" => ShowWindow(h, SW_HIDE) != 0, // close-to-tray
+                "drag" => {
+                    ReleaseCapture();
+                    SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0) != 0
+                }
+                _ => false,
+            }
         }
     }
 
@@ -1690,18 +2039,19 @@ pub const NOTIFY_POPUP_HTML: &str = r##"<!DOCTYPE html>
 <title>Z-Ray Notification</title>
 <link rel="icon" type="image/png" sizes="512x512" href="/icon.png"/>
 <style>
-:root{--bg:#070A12;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
+:root{--bg:#080C16;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
 --accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:radial-gradient(620px 420px at 85% -15%,#0E1A33 0%,var(--bg) 62%);
 color:var(--txt);font:13px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden;
 display:flex;padding:8px}
-#card{flex:1;display:flex;flex-direction:column;gap:8px;background:rgba(12,18,32,.97);
+#card{flex:1;display:flex;flex-direction:column;gap:8px;
+background:rgba(8,12,22,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 border:1px solid var(--line);border-radius:14px;padding:12px 14px 15px;
 box-shadow:0 18px 50px rgba(0,0,0,.6),0 0 26px rgba(0,245,212,.07);
-position:relative;transform:translateY(-18px);opacity:0;
-transition:transform .2s ease-out,opacity .2s ease-out}
+position:relative;transform:translateX(30px);opacity:0;will-change:transform,opacity;
+transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 #card.in{transform:translateY(0);opacity:1}
 #card.out{opacity:0;transition:opacity .25s ease-in}
 .top{display:flex;align-items:center;gap:9px}
@@ -1719,10 +2069,16 @@ color:var(--dim);cursor:pointer;font-size:13px}
 .x:hover{color:var(--txt);border-color:#2A3B66}
 #hdr{font-size:14px;font-weight:700}
 #path{font-size:10.5px;color:var(--dim);word-break:break-all}
-#cause{border-left:3px solid var(--accent);background:#0A1120;border-radius:0 10px 10px 0;
-padding:8px 10px;color:#BFD0EE;font-size:12.5px;max-height:72px;overflow:auto}
+.rbadge{font-size:10px;font-weight:700;letter-spacing:.6px;color:var(--accent);
+border-left:4px solid var(--accent);background:rgba(255,255,255,.03);padding:5px 9px;
+border-radius:0 8px 8px 0}
+.exact-reason-highlight{border-left:4px solid var(--accent)}
+mark.reason-chip{background:rgba(0,245,212,.16);color:#fff;border:1px solid var(--accent);
+border-radius:6px;padding:0 6px;font-family:ui-monospace,monospace;font-weight:600}
+#cause{border-left:4px solid var(--accent);background:#0A1120;border-radius:0 10px 10px 0;
+padding:8px 10px;color:#FFFFFF;font-weight:600;font-size:14px;max-height:66px;overflow:auto}
 .btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
-.btns button{flex:1 1 44%;border:1px solid #1E3A5F;
+.btns button{flex:1 1 calc(50% - 6px);border:1px solid #1E3A5F;
 background:linear-gradient(180deg,#101B33,#0C1424);color:var(--txt);padding:7px 8px;
 border-radius:9px;cursor:pointer;font-size:11.5px}
 .btns button:hover{border-color:var(--accent);color:var(--accent)}
@@ -1744,7 +2100,8 @@ background:linear-gradient(90deg,var(--accent),var(--accent2))}
   </div>
   <div id="hdr">…</div>
   <div id="path"></div>
-  <div id="cause">…</div>
+  <div class="rbadge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</div>
+  <div id="cause" class="exact-reason-highlight">…</div>
   <div class="btns" id="btns"></div>
   <div id="st"></div>
   <div id="bar"><i id="fill"></i></div>
@@ -1757,10 +2114,10 @@ const DEMO={seq:-1,kind:'threat',accent:'#FF3B5C',
  path:'C:\\Users\\you\\Downloads\\fake_crack.bat',
  cause:'Pretends to be a patcher, but secretly extracts browser passwords to a Discord Webhook.',
  hold_ms:15000,context:'demo',buttons:[
- {label:'✅ Allow / Trust',action:'AllowWhitelist'},
+ {label:'✅ Allow & Trust',action:'AllowWhitelist'},
  {label:'↩️ Undo Registry Key',action:'UndoRegistryKey'},
  {label:'🗄️ Quarantine',action:'Quarantine'},
- {label:'🔎 Open Full Z-Ray',action:'OpenFull'}]};
+ {label:'🔎 Inspect in Z-Ray',action:'OpenFull'}]};
 async function post(u,b){try{const r=await fetch(u,{method:'POST',
  headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  return await r.json()}catch(e){return {ok:false,error:String(e)}}}
@@ -1775,7 +2132,9 @@ function render(c){
  $('hdr').style.color=c.accent||'var(--accent)';
  $('card').style.borderColor=c.accent||'var(--line)';
  $('path').textContent=c.path||'';
- $('cause').textContent=c.cause||'';
+ $('cause').innerHTML=(c.cause||'—').replace(/[&<>"]/g,ch=>
+ ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]))
+ .replace(/"([^"]{3,60})"/g,'<mark class="reason-chip">$1</mark>');
  $('pill').textContent=Math.max(1,Math.round(hold/1000))+'s';
  $('st').textContent='';
  const bt=$('btns');bt.innerHTML='';

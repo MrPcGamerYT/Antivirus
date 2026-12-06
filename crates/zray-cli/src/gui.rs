@@ -41,6 +41,14 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     println!("Z-Ray dashboard → {url}");
     println!("  drag & drop files, scan paths, manage the vault");
     native_chromium::set_port(port);
+    // Tray left-click / "🛡️ Open Z-Ray Dashboard" → re-open or focus the
+    // main window in this process (Phase 5 §1.2).
+    zray_realtime::tray::set_open_dashboard_hook(|| {
+        let p = native_chromium::port();
+        if p != 0 {
+            native_chromium::launch_main_window(p);
+        }
+    });
     // Notification cards render in-process on Windows (GDI Cyber-HUD in
     // zray-realtime) — Phase 5: no external browser mini-windows.
     if open_browser {
@@ -431,6 +439,35 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     &mut stream,
                     "200 OK",
                     &native_chromium::close_notification(),
+                );
+            }
+            // Phase 5 §3: custom HTML titlebar window controls.
+            ("POST", "/api/window/minimize") => {
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "ok": native_chromium::window_command("minimize") }),
+                );
+            }
+            ("POST", "/api/window/maximize") => {
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "ok": native_chromium::window_command("maximize") }),
+                );
+            }
+            ("POST", "/api/window/close") => {
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "ok": native_chromium::window_command("close") }),
+                );
+            }
+            ("POST", "/api/window/drag") => {
+                respond_json(
+                    &mut stream,
+                    "200 OK",
+                    &json!({ "ok": native_chromium::window_command("drag") }),
                 );
             }
             ("POST", "/api/notify/action") => {
@@ -963,9 +1000,108 @@ pre{background:#0A1020;border:1px solid var(--line);border-radius:10px;padding:1
 font-size:12px;white-space:pre-wrap;word-break:break-word}
 .muted{color:var(--dim)}
 .ok{color:var(--ok)}.err{color:var(--danger)}
+
+/* ===== Phase 5 §4: always-highlighted detection reason banners ===== */
+.exact-reason-highlight{position:relative;background:rgba(10,16,32,.92);
+border:1px solid var(--reason,#00D8FF);border-left:4px solid var(--reason,#00D8FF);
+border-radius:0 12px 12px 0;padding:10px 12px;margin-top:10px;
+box-shadow:0 0 16px rgba(0,0,0,.35),0 0 12px color-mix(in srgb,var(--reason,#00D8FF) 25%,transparent)}
+.exact-reason-highlight.sev-malware{--reason:#FF3B5C}
+.exact-reason-highlight.sev-patcher{--reason:#F5A623}
+.exact-reason-highlight.sev-optimizer{--reason:#00D8FF}
+.exact-reason-highlight.sev-clean{--reason:#10B981}
+.exact-reason-highlight .rb-badge{display:block;font-size:11px;font-weight:700;letter-spacing:.7px;
+color:var(--reason,#00D8FF);margin-bottom:6px;text-transform:none}
+.exact-reason-highlight .rb-text{font-size:14px;font-weight:600;color:#FFFFFF;
+white-space:pre-wrap;word-break:break-word}
+mark.reason-chip{background:color-mix(in srgb,var(--reason,#00D8FF) 24%,#0A1020);color:#FFFFFF;
+border:1px solid var(--reason,#00D8FF);border-radius:6px;padding:1px 7px;font-weight:600;
+font-size:12.5px;margin:0 2px;font-family:ui-monospace,monospace}
+
+/* ===== Phase 5 §3: frameless HTML titlebar ===== */
+#tb{position:fixed;top:0;left:0;right:0;height:36px;z-index:200;display:flex;align-items:center;gap:10px;
+padding:0 6px 0 12px;background:rgba(8,12,22,.96);border-bottom:1px solid var(--line);
+backdrop-filter:blur(10px);-webkit-user-select:none;user-select:none}
+#tb .tb-shield{width:20px;height:20px;filter:drop-shadow(0 0 6px rgba(0,245,212,.7));
+animation:zp 2.4s infinite}
+#tb .tb-name{font-size:11px;font-weight:700;letter-spacing:1.2px;color:#D7E1F5;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis}
+#tb .sp{flex:1}
+#tb .tb-radar{margin:0}
+#tb .tb-bell{position:relative;background:#0B1426;border:1px solid var(--line);border-radius:8px;
+width:28px;height:26px;cursor:pointer;color:var(--dim);font-size:13px;padding:0}
+#tb .tb-bell:hover{border-color:var(--accent);color:var(--accent)}
+#tb .bell-dot{position:absolute;top:2px;right:3px;width:7px;height:7px;border-radius:50%;
+background:var(--danger);box-shadow:0 0 6px var(--danger)}
+#tb .tb-ctl{display:flex;gap:2px}
+#tb .tb-ctl button{background:none;border:none;color:var(--dim);width:34px;height:26px;
+border-radius:6px;font-size:12px;padding:0;letter-spacing:1px}
+#tb .tb-ctl button:hover{background:#152038;color:var(--txt)}
+#tb .tb-ctl button:last-child:hover{background:#7A1526;color:#fff}
+body{padding-top:36px}
+aside{top:36px;height:calc(100vh - 36px)}
+
+/* ===== Phase 5 §4: radar orb + glassmorphic action cards ===== */
+.hero{display:grid;grid-template-columns:190px 1fr;gap:16px;align-items:stretch;margin-bottom:16px}
+.radar{position:relative;width:190px;height:170px;border-radius:16px;overflow:hidden;
+background:radial-gradient(circle at 50% 55%,rgba(0,245,212,.12),rgba(8,12,22,.9) 70%);
+border:1px solid #1E3A5F;box-shadow:inset 0 0 30px rgba(0,187,249,.15),0 0 22px rgba(0,245,212,.12)}
+.radar .rings{position:absolute;inset:0;margin:auto;width:130px;height:130px;border-radius:50%;
+border:1px solid rgba(0,245,212,.35)}
+.radar .rings::before,.radar .rings::after{content:'';position:absolute;inset:18px;border-radius:50%;
+border:1px solid rgba(0,245,212,.22)}
+.radar .rings::after{inset:40px;border-color:rgba(0,245,212,.4)}
+.radar .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,
+rgba(0,245,212,.55),rgba(0,245,212,0) 70deg,rgba(0,245,212,0));animation:radar 3.2s linear infinite;
+mix-blend-mode:screen}
+@keyframes radar{to{transform:rotate(360deg)}}
+.radar .core{position:absolute;inset:0;margin:auto;width:46px;height:46px;border-radius:50%;
+display:flex;align-items:center;justify-content:center;font-size:22px;
+background:rgba(8,12,22,.9);border:1px solid var(--accent);
+box-shadow:0 0 18px rgba(0,245,212,.55);animation:zp 1.8s infinite}
+.radar .rlabel{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:10.5px;
+letter-spacing:1.4px;color:var(--accent)}
+.acards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.acard{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;
+background:rgba(12,18,32,.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+border:1px solid #1E3A5F;border-radius:14px;padding:16px 14px;cursor:pointer;
+transition:transform .15s ease,border-color .15s ease,box-shadow .15s ease;color:var(--txt)}
+.acard:hover{transform:translateY(-3px);border-color:var(--accent);
+box-shadow:0 10px 26px rgba(0,0,0,.45),0 0 16px rgba(0,245,212,.18)}
+.acard .ic{font-size:24px}
+.acard b{font-size:14.5px}
+.acard span{font-size:11.5px;color:var(--dim)}
+.acard.primary{border-color:#17556A;background:linear-gradient(160deg,rgba(0,245,212,.10),rgba(12,18,32,.8))}
+
+/* ===== Phase 5 §4: bell drawer ===== */
+#drawer{position:fixed;top:40px;right:8px;width:380px;max-width:92vw;z-index:210;
+background:rgba(8,12,22,.96);backdrop-filter:blur(14px);border:1px solid var(--line);
+border-radius:14px;padding:12px;box-shadow:0 20px 50px rgba(0,0,0,.6);display:none}
+#drawer.on{display:block;animation:fade .18s ease}
+#drawer .dh{display:flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.8px;
+color:var(--accent);margin-bottom:8px}
+#drawer .dh .sp{flex:1}
 </style>
 </head>
 <body>
+<div id="tb">
+  <img class="tb-shield" src="/icon.png" alt=""/>
+  <span class="tb-name">Z-RAY · EXPLAINABLE SECURITY BY TEAM Z-LAG</span>
+  <span class="pulse tb-radar"><i></i><span id="tbRadarTxt">RADAR: idle</span></span>
+  <span class="sp"></span>
+  <button class="tb-bell" id="tbBell" title="detection drawer">🔔<span class="bell-dot" id="bellDot" hidden></span></button>
+  <div class="tb-ctl">
+    <button data-w="minimize" title="minimize">─</button>
+    <button data-w="maximize" title="maximize">□</button>
+    <button data-w="close" title="close to tray">✕</button>
+  </div>
+</div>
+<div id="drawer">
+  <div class="dh"><span>🔔 DETECTION DRAWER</span><span class="sp"></span>
+    <button class="mini ghost" onclick="openNotifyPreview()" style="padding:2px 8px">open popup</button>
+    <button class="mini ghost" onclick="$('drawer').classList.remove('on')" style="padding:2px 8px">✕</button></div>
+  <div id="drawerBody"><span class="muted">no recent detections</span></div>
+</div>
 <aside>
   <div class="brand">
     <img src="/icon.png" alt="" width="38" height="38"/>
@@ -1001,6 +1137,24 @@ font-size:12px;white-space:pre-wrap;word-break:break-word}
 <section class="panel on" id="p-overview">
   <h2>Overview — drag &amp; drop X-Ray</h2>
   <div class="sub">Drop any file (archives are X-Rayed entry-by-entry in RAM) or type a path.</div>
+  <div class="hero">
+    <div class="radar">
+      <div class="rings"></div><div class="sweep"></div>
+      <div class="core">🛡️</div>
+      <div class="rlabel">Z-PULSE RADAR</div>
+    </div>
+    <div class="acards">
+      <button class="acard primary" onclick="navTo('smart');startScan('smart')">
+        <span class="ic">⚡</span><b>Smart Scan</b>
+        <span>live processes · startup/persistence · high-risk drop zones</span></button>
+      <button class="acard" onclick="navTo('all')">
+        <span class="ic">🌐</span><b>All Drive Scan</b>
+        <span>full recursive sweep — cache-backed, archives X-Rayed in RAM</span></button>
+      <button class="acard" onclick="navTo('overview');$('path').focus()">
+        <span class="ic">🎯</span><b>File &amp; Archive X-Ray</b>
+        <span>drop any file — entry-by-entry true-cause breakdown</span></button>
+    </div>
+  </div>
   <div class="card">
     <div class="drop" id="drop">drag &amp; drop any file here — .zip / .7z / .rar / .tar.gz are opened in RAM</div>
     <div class="row">
@@ -1178,6 +1332,29 @@ async function jpost(u,body,headers){const r=await fetch(u,{method:'POST',
   body:body===undefined?'{}':(typeof body==='string'?body:JSON.stringify(body))});
   return r.json();}
 
+/* ---------- Phase 5 §4: reason banners + nav helper ---------- */
+const RB_BADGE='🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:';
+const KW_RE=new RegExp('\\b('+'registry|Run key|Startup|startup folder|scheduled task|webhook|'+
+ 'patcher|crack|keygen|optimizer|autorun|shortcut|DLL|EXE|BAT|CMD|PS1|vbs|browser password|'+
+ 'passwords|token|exfiltrat|hijack|persistence|side-load|sideload|injection|hollowing|'+
+ 'RAM|archive|bomb'+ ')\\b','gi');
+function sevClass(v){
+  v=String(v||'');
+  if(/Malicious|Suspicious|hostile|trojan/i.test(v))return 'sev-malware';
+  if(/Unlicensed|patcher|license/i.test(v))return 'sev-patcher';
+  if(/Optimizer|optimizer/i.test(v))return 'sev-optimizer';
+  return 'sev-clean';}
+function chipify(t){
+  let h=esc(t);
+  h=h.replace(/"([^"]{3,60})"/g,'<mark class="reason-chip">$1</mark>');
+  h=h.replace(KW_RE,m=>'<mark class="reason-chip">'+m+'</mark>');
+  return h;}
+function banner(v,cause,extra){
+  return '<div class="exact-reason-highlight '+sevClass(v)+(extra?' '+extra:'')+'">'+
+    '<span class="rb-badge">'+RB_BADGE+'</span>'+
+    '<div class="rb-text">'+chipify(cause||'—')+'</div></div>';}
+function navTo(p){const b=document.querySelector('nav button[data-p="'+p+'"]');if(b)b.click();}
+
 /* ---------- navigation ---------- */
 document.getElementById('nav').addEventListener('click',e=>{
   const b=e.target.closest('button'); if(!b) return;
@@ -1191,9 +1368,32 @@ document.getElementById('nav').addEventListener('click',e=>{
   if(b.dataset.p==='wsc')loadWsc();
 });
 
+/* ---------- Phase 5 §3: titlebar window controls + bell drawer ---------- */
+document.getElementById('tb').addEventListener('mousedown',e=>{
+  if(e.target.closest('button'))return;
+  if(e.button!==0)return;
+  jpost('/api/window/drag',{});});
+document.querySelectorAll('#tb .tb-ctl button').forEach(b=>{
+  b.addEventListener('click',()=>jpost('/api/window/'+b.dataset.w,{}));});
+document.getElementById('tbBell').addEventListener('click',()=>{
+  const d=$('drawer');d.classList.toggle('on');
+  if(d.classList.contains('on'))loadDrawer();});
+async function loadDrawer(){
+  try{
+    const d=await jget('/api/notify/last');
+    const b=$('bellDot');
+    if(d&&d.seq){b.hidden=false;
+      $('drawerBody').innerHTML=banner(d.kind||d.header||'threat',
+        (d.header||'')+'\n'+(d.path||'')+'\n'+(d.cause||''));
+    }else{$('bellDot').hidden=true;
+      $('drawerBody').innerHTML='<span class="muted">no recent detections</span>';}
+  }catch(e){}}
+setInterval(()=>{if($('drawer').classList.contains('on'))loadDrawer();},2000);
+
 /* ---------- status / Z-Pulse ---------- */
 function setPulse(mode,txt){const p=$('pulse');p.className='pulse'+(mode?' '+mode:'');
-  $('pulseTxt').textContent=txt;}
+  $('pulseTxt').textContent=txt;
+  const t=$('tbRadarTxt');if(t)t.textContent='RADAR: '+txt.replace('Z-Pulse: ','');}
 async function refresh(){
   const s=await jget('/api/status');
   $('uptime').textContent='up '+s.uptime_secs+'s';
@@ -1231,7 +1431,12 @@ function renderReport(r){
   lines.push('hash      : '+(r.blake3_hash||'').slice(0,32)+'…');
   lines.push('scanned in : '+r.scan_duration_microseconds+'µs'+
     (r.served_from_cache?' (cache hit ✓)':''));
-  $('result').innerHTML='<div class="result">'+lines.join('\n')+'</div>';}
+  let extra='';
+  if(r.archive_metadata&&r.archive_metadata.entries&&r.archive_metadata.entries.length){
+    extra=r.archive_metadata.entries.slice(0,8).map(e=>
+      banner(e.verdict,(e.name||'')+' — '+(e.cause||''))).join('');}
+  $('result').innerHTML=banner(r.verdict,r.exact_cause_summary||'—')+
+    extra+'<div class="result">'+lines.join('\n')+'</div>';}
 async function scanPath(){
   const p=$('path').value.trim(); if(!p){return;}
   $('result').innerHTML='<div class="result muted">X-Raying '+esc(p)+' …</div>';
@@ -1282,7 +1487,8 @@ function renderProgress(p){
   document.querySelectorAll('.js-stage').forEach(e=>e.textContent=p.stage+(p.running?'':' · done'));
   document.querySelectorAll('.js-cur').forEach(e=>e.textContent=p.current_path||'—');
   document.querySelectorAll('.js-findings').forEach(e=>{
-    e.textContent=(p.findings||[]).join('\n');});}
+    e.innerHTML=(p.findings||[]).map(f=>banner(
+      /notice|optimizer|unlicensed/i.test(f)?f:'MaliciousThreat',f)).join('');});}
 async function cancelScan(){await jpost('/api/scan/cancel',{});}
 
 /* ---------- vault ---------- */
@@ -1301,13 +1507,14 @@ function renderVault(){
     const id=it.quarantine_id,v=esc(it.detection_verdict||'—');
     html+='<tr><td><input type="checkbox" class="vChk" value="'+esc(id)+'" onchange="vaultCount()"/></td>'+
       '<td>'+esc(id)+'</td><td>'+esc(it.original_path)+'</td>'+
-      '<td><span class="v '+v+'">'+v+'</span> '+esc(it.plain_text_reason||'—')+'</td><td>'+
+      '<td><span class="v '+v+'">'+v+'</span>'+banner(it.detection_verdict,it.plain_text_reason||'—')+'</td><td>'+
       '<button class="mini ghost" onclick="restore(\''+esc(id)+'\')">Restore</button> '+
       '<button class="mini ghost" onclick="whitelist(\''+esc(id)+'\')">Whitelist</button> '+
       '<button class="mini danger" onclick="shred(\''+esc(id)+'\')">Delete</button> '+
       '<button class="mini ghost" onclick="vaultDetail(\''+esc(id)+'\')">Details</button></td></tr>';
     if(vaultDetailId===id){
-      html+='<tr><td colspan="5"><div class="result">'+[
+      html+='<tr><td colspan="5">'+banner(it.detection_verdict,it.plain_text_reason||'—')+
+        '<div class="result">'+[
         'verdict   : <span class="v '+v+'">'+v+'</span>',
         'cause     : '+esc(it.plain_text_reason||'—'),
         'when      : '+esc(it.timestamp||'—'),
@@ -1462,10 +1669,15 @@ async function loadSentry(){
     const ch=esc(e.old_data||'∅')+' → '+esc(e.new_data||'∅');
     const rev=e.reverted?'<span class="sub">reverted'+(e.auto_blocked?' · auto-blocked':'')+'</span>':
       '<button class="mini ghost" onclick="sentryRevert('+e.id+')">↩ Revert</button>';
+    const sev=/hostile|hijack|trojan/i.test(e.explanation.badge||'')?'sev-malware':
+      /license|patch/i.test(e.explanation.badge||'')?'sev-patcher':
+      /optimizer/i.test(e.explanation.badge||'')?'sev-optimizer':'sev-clean';
     html+='<tr><td>'+when+'</td><td>'+b[0]+' <span class="sub">'+b[1]+'</span></td>'+
       '<td>'+esc(e.process_path)+(e.pid?' <span class="sub">pid '+e.pid+'</span>':'')+'</td>'+
       '<td style="word-break:break-all">'+kv+'</td><td>'+ch+'</td>'+
-      '<td>'+esc(e.explanation.summary)+'</td><td>'+rev+'</td></tr>';
+      '<td><div class="exact-reason-highlight '+sev+'" style="margin-top:0">'+
+      '<span class="rb-badge">'+RB_BADGE+'</span><div class="rb-text">'+
+      chipify(e.explanation.summary)+'</div></div></td><td>'+rev+'</td></tr>';
   });
   tb.innerHTML=html;
   $('seMsg').textContent='';}
