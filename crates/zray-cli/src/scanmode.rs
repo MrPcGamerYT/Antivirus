@@ -1426,7 +1426,10 @@ mod tests {
         let out = job.finish(serde_json::json!({}));
         assert_eq!(out.files_scanned, 3);
         assert_eq!(
-            out.findings.iter().filter(|f| f.contains("stalled")).count(),
+            out.findings
+                .iter()
+                .filter(|f| f.contains("stalled"))
+                .count(),
             1,
             "stall note must not duplicate"
         );

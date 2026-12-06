@@ -158,7 +158,11 @@ fn context_menu_writes(exe_s: &str) -> Vec<(String, String, String)> {
         let key = format!(r"HKCU\Software\Classes\{class}");
         // Folder-background clicks hand us the containing folder (%V),
         // everything else the selected item (%1).
-        let target = if class.contains("Background") { "%V" } else { "%1" };
+        let target = if class.contains("Background") {
+            "%V"
+        } else {
+            "%1"
+        };
         let cmd = format!("{quoted} scan --context-scan \"{target}\"");
         writes.push((key.clone(), String::new(), (*label).to_string()));
         writes.push((key.clone(), "Icon".to_string(), icon.clone()));
@@ -553,11 +557,11 @@ mod tests {
         let writes = context_menu_writes(r"C:\ZRay\zray.exe");
         // Folder-background entry scans the containing folder (%V)…
         assert!(
-            writes
-                .iter()
-                .any(|(k, _, d)| k.contains(r"Directory\Background\shell\ZRay\command")
+            writes.iter().any(
+                |(k, _, d)| k.contains(r"Directory\Background\shell\ZRay\command")
                     && d.contains("%V")
-                    && d.contains("scan --context-scan")),
+                    && d.contains("scan --context-scan")
+            ),
             "background command wrong: {writes:?}"
         );
         // …selection entries scan the clicked item (%1).
@@ -582,6 +586,8 @@ mod tests {
         assert!(file_cmd.starts_with('"'), "exe must be quoted: {file_cmd}");
         assert!(file_cmd.contains(r#""C:\ZRay\zray.exe""#));
         // Every menu class also writes an icon.
-        assert!(writes.iter().any(|(k, v, _)| v == "Icon" && k.contains(r"*\shell\ZRay")));
+        assert!(writes
+            .iter()
+            .any(|(k, v, _)| v == "Icon" && k.contains(r"*\shell\ZRay")));
     }
 }
