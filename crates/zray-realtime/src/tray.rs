@@ -109,7 +109,6 @@ pub mod menu_id {
     pub const PAUSE_15M: u32 = 2011;
     pub const PAUSE_1H: u32 = 2012;
     pub const RESUME: u32 = 2013;
-    pub const TEST_NOTIFICATION: u32 = 2021;
     pub const OPEN_VAULT: u32 = 2022;
     pub const EXIT: u32 = 2099;
 }
@@ -127,54 +126,50 @@ const SEP: MenuItem = MenuItem {
     separator: true,
 };
 
-/// The exact right-click menu from the spec.
+/// The tray right-click menu (plain text — emoji render unreliably in
+/// Win32 menus). No test/demo entries: everything here is a real action.
 pub fn menu_items() -> Vec<MenuItem> {
     vec![
         MenuItem {
             id: menu_id::OPEN_DASHBOARD,
-            label: "🛡️ Open Z-Ray Dashboard",
+            label: "Open Z-Ray Dashboard",
             separator: false,
         },
         MenuItem {
             id: menu_id::QUICK_SCAN_MEMORY,
-            label: "🔍 Quick Scan Running Memory (Processes)",
+            label: "Quick Scan (Processes)",
             separator: false,
         },
         MenuItem {
             id: menu_id::SCAN_FILE,
-            label: "📁 Scan File or Archive (.zip/.7z/.rar)...",
+            label: "Scan File or Archive...",
             separator: false,
         },
         SEP,
         MenuItem {
             id: menu_id::PAUSE_15M,
-            label: "🟢 Z-Pulse Real-Time Shield: Active (Pause 15m)",
+            label: "Pause Shield (15 minutes)",
             separator: false,
         },
         MenuItem {
             id: menu_id::PAUSE_1H,
-            label: "🟢 Z-Pulse Real-Time Shield: Active (Pause 1h)",
+            label: "Pause Shield (1 hour)",
             separator: false,
         },
         MenuItem {
             id: menu_id::RESUME,
-            label: "🟢 Z-Pulse Real-Time Shield: Resume",
-            separator: false,
-        },
-        MenuItem {
-            id: menu_id::TEST_NOTIFICATION,
-            label: "🔔 Test Custom Z-Ray Notification",
+            label: "Resume Shield",
             separator: false,
         },
         MenuItem {
             id: menu_id::OPEN_VAULT,
-            label: "🗄️ Open Quarantine Vault",
+            label: "Open Quarantine Vault",
             separator: false,
         },
         SEP,
         MenuItem {
             id: menu_id::EXIT,
-            label: "❌ Exit Z-Ray",
+            label: "Exit Z-Ray",
             separator: false,
         },
     ]
@@ -506,6 +501,7 @@ mod win {
     const TPM_RIGHTBUTTON: u32 = 0x0002;
     const MF_STRING: u32 = 0x0000;
     const MF_SEPARATOR: u32 = 0x0800;
+    const MF_GRAYED: u32 = 0x8000_0000;
     const IDC_ARROW: *const u16 = 32512 as *const u16;
 
     const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -797,11 +793,21 @@ mod win {
 
     unsafe fn show_menu(hwnd: isize) {
         let menu = CreatePopupMenu();
+        let paused = control()
+            .map(|c| c.paused.load(Ordering::Relaxed))
+            .unwrap_or(false);
         for item in menu_items() {
             if item.separator {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             } else {
-                AppendMenuW(menu, MF_STRING, item.id as usize, wide(item.label).as_ptr());
+                // State-aware options: you can't pause an already-paused
+                // shield or resume a running one.
+                let mut flags = MF_STRING;
+                let is_pause = item.id == menu_id::PAUSE_15M || item.id == menu_id::PAUSE_1H;
+                if (is_pause && paused) || (item.id == menu_id::RESUME && !paused) {
+                    flags |= MF_GRAYED;
+                }
+                AppendMenuW(menu, flags, item.id as usize, wide(item.label).as_ptr());
             }
         }
         let mut pt = PointW { x: 0, y: 0 };
@@ -843,19 +849,19 @@ mod win {
             return;
         };
         let exe = std::env::current_exe().unwrap_or_default();
-        let spawn = |args: &[&str]| {
+        // Report commands open a visible console so the user actually SEES
+        // the result (CREATE_NO_WINDOW made these look like dead menu items).
+        let spawn_visible = |args: &[&str]| {
             let mut c = std::process::Command::new(&exe);
             c.args(args);
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
             let _ = c.spawn();
         };
         match id {
             menu_id::OPEN_DASHBOARD => open_dashboard(),
-            menu_id::OPEN_VAULT => spawn(&["quarantine", "list"]),
-            menu_id::QUICK_SCAN_MEMORY => spawn(&["scan-memory"]),
+            // The vault lives in the dashboard — open the real UI, not a
+            // console listing that vanishes with CREATE_NO_WINDOW.
+            menu_id::OPEN_VAULT => open_dashboard(),
+            menu_id::QUICK_SCAN_MEMORY => spawn_visible(&["scan-memory"]),
             menu_id::SCAN_FILE => {
                 // Portable file picker via PowerShell WinForms dialog.
                 let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Archives|*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz|All files|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
@@ -870,10 +876,6 @@ mod win {
                     if !path.is_empty() {
                         let mut c = std::process::Command::new(&exe);
                         c.args(["scan", &path]);
-                        {
-                            use std::os::windows::process::CommandExt;
-                            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-                        }
                         let _ = c.spawn();
                     }
                 }
@@ -881,9 +883,6 @@ mod win {
             menu_id::PAUSE_15M => ctrl.pause_for(std::time::Duration::from_secs(15 * 60)),
             menu_id::PAUSE_1H => ctrl.pause_for(std::time::Duration::from_secs(60 * 60)),
             menu_id::RESUME => ctrl.resume(),
-            menu_id::TEST_NOTIFICATION => {
-                let _ = crate::custom_notify::demo();
-            }
             menu_id::EXIT => {
                 ctrl.exit.store(true, Ordering::Relaxed);
                 ctrl.resume();
@@ -1016,17 +1015,18 @@ mod tests {
             .filter(|m| !m.separator)
             .map(|m| m.label)
             .collect();
-        assert!(labels[0].contains("Open Z-Ray Dashboard"));
-        assert!(labels[1].contains("Quick Scan Running Memory"));
-        assert!(labels[2].contains("Scan File or Archive"));
-        assert!(labels.iter().any(|l| l.contains("Pause 15m")));
-        assert!(labels.iter().any(|l| l.contains("Pause 1h")));
-        assert!(labels.iter().any(|l| l.contains("Resume")));
-        assert!(labels
-            .iter()
-            .any(|l| l.contains("Test Custom Z-Ray Notification")));
+        assert_eq!(labels[0], "Open Z-Ray Dashboard");
+        assert_eq!(labels[1], "Quick Scan (Processes)");
+        assert_eq!(labels[2], "Scan File or Archive...");
+        assert!(labels.iter().any(|l| l.contains("Pause Shield (15 minutes)")));
+        assert!(labels.iter().any(|l| l.contains("Pause Shield (1 hour)")));
+        assert!(labels.iter().any(|l| l.contains("Resume Shield")));
+        assert!(
+            !labels.iter().any(|l| l.to_lowercase().contains("test")),
+            "no test/demo entries in the tray menu"
+        );
         assert!(labels.iter().any(|l| l.contains("Open Quarantine Vault")));
-        assert_eq!(*labels.last().unwrap(), "❌ Exit Z-Ray");
+        assert_eq!(*labels.last().unwrap(), "Exit Z-Ray");
         // Two separators (after Scan File, after Open Vault)
         assert_eq!(items.iter().filter(|m| m.separator).count(), 2);
         // Every non-sep id resolves

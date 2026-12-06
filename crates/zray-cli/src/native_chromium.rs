@@ -14,7 +14,7 @@
 //!   window ALWAYS opens and NEVER falls back to `msedge/chrome --app`.
 //! * **Notifications**: the borderless Cyber-HUD card (GDI, hover-pause
 //!   countdown, hit-tested buttons) lives in `zray-realtime::custom_notify`;
-//!   this module keeps the HTML preview served at `/notify-popup`.
+//!   this module keeps the HTML renderer served at `/notify-popup`.
 //! * **Linux / CI**: clean server-only stub — every route keeps working.
 
 use serde_json::{json, Value};
@@ -112,7 +112,7 @@ pub fn window_command(cmd: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Notification JSON + HTML preview (HTTP fallback renderer)
+// Notification JSON + HTML renderer (HTTP fallback)
 // ---------------------------------------------------------------------------
 
 pub fn notify_last_json() -> Value {
@@ -1511,7 +1511,7 @@ mod win {
 }
 
 // ---------------------------------------------------------------------------
-// HTML preview served at /notify-popup (browser fallback renderer)
+// HTML renderer served at /notify-popup (browser fallback)
 // ---------------------------------------------------------------------------
 
 pub const NOTIFY_POPUP_HTML: &str = r##"<!DOCTYPE html>
@@ -1600,7 +1600,7 @@ background:linear-gradient(90deg,var(--accent),var(--accent2))}
   <div id="hdr">…</div>
   <div id="path"></div>
   <div id="cause" class="exact-reason-highlight">
-    <span class="rb-badge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</span>
+    <span class="rb-badge">EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</span>
     <div class="rb-text" id="causeText">…</div>
   </div>
   <div class="btns" id="btns"></div>
@@ -1610,15 +1610,6 @@ background:linear-gradient(90deg,var(--accent),var(--accent2))}
 <script>
 const $=id=>document.getElementById(id);
 let card=null,seq=0,hold=8000,remain=8000,paused=false,last=0,done=false,raf=null;
-const DEMO={seq:-1,kind:'threat',accent:'#FF3B5C',
- header:'⚡ Z-RAY ALERT: THREAT INTERCEPTED',
- path:'C:\\\\Users\\\\you\\\\Downloads\\\\fake_crack.bat',
- cause:'Pretends to be a patcher, but secretly extracts browser passwords to a Discord Webhook.',
- hold_ms:15000,context:'demo',buttons:[
- {label:'✅ Allow & Trust',action:'AllowWhitelist'},
- {label:'↩️ Undo Registry Key',action:'UndoRegistryKey'},
- {label:'🗄️ Quarantine',action:'Quarantine'},
- {label:'🔎 Inspect in Z-Ray',action:'OpenFull'}]};
 const SEV={'#FF3B5C':'sev-malware','#F5A623':'sev-patcher','#00D8FF':'sev-optimizer','#10B981':'sev-clean'};
 const DANGER={'Quarantine','Shred','AbortInstaller'};
 const GHOST={'UndoRegistryKey','UndoInstallerChanges','OpenFull','Quarantined'};
@@ -1628,7 +1619,7 @@ async function post(u,b){try{const r=await fetch(u,{method:'POST',
 async function pull(){try{
  const d=await(await fetch('/api/notify/last')).json();
  if(d.seq&&d.seq!==seq)render(d);
- else if(!seq&&!card)render(DEMO);
+ else if(!seq&&!card)window.close(); // nothing real to show — never a fake card
  }catch(e){}}
 function render(c){
  card=c;if(c.seq>0)seq=c.seq;hold=c.hold_ms||8000;remain=hold;done=false;paused=false;
