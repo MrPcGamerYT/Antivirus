@@ -319,40 +319,43 @@ mod windows_impl {
     // mechanism Malwarebytes-style products use to appear in Windows
     // Security with a live productState.
 
+    // NOTE: signatures must match the crate's existing advapi32 declarations
+    // (registry_sentry.rs) — Rust rejects redeclarations with other types.
     #[link(name = "advapi32")]
     extern "system" {
         fn RegCreateKeyExW(
-            hkey: isize,
+            hkey: usize,
             subkey: *const u16,
             reserved: u32,
             class: *const u16,
             options: u32,
             sam: u32,
             sa: *mut std::ffi::c_void,
-            result: *mut isize,
+            result: *mut usize,
             disposition: *mut u32,
         ) -> i32;
         fn RegOpenKeyExW(
-            hkey: isize,
+            hkey: usize,
             subkey: *const u16,
             reserved: u32,
             sam: u32,
-            result: *mut isize,
+            result: *mut usize,
         ) -> i32;
         fn RegSetValueExW(
-            hkey: isize,
+            hkey: usize,
             name: *const u16,
             reserved: u32,
             ty: u32,
             data: *const u8,
             len: u32,
         ) -> i32;
-        fn RegCloseKey(hkey: isize) -> i32;
-        fn RegDeleteKeyW(hkey: isize, subkey: *const u16) -> i32;
+        fn RegCloseKey(hkey: usize) -> i32;
+        fn RegDeleteKeyW(hkey: usize, subkey: *const u16) -> i32;
     }
 
-    /// `HKEY_LOCAL_MACHINE` (sign-extended predefined handle).
-    const HKEY_LOCAL_MACHINE: isize = 0xFFFF_FFFF_8000_0002u64 as isize;
+    /// `HKEY_LOCAL_MACHINE` (same representation the crate's registry
+    /// sentry uses for predefined handles).
+    const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
     const KEY_WRITE: u32 = 0x20006;
     const KEY_READ: u32 = 0x20019;
     const KEY_WOW64_64KEY: u32 = 0x200;
@@ -370,7 +373,7 @@ mod windows_impl {
         )
     }
 
-    fn set_sz(h: isize, name: &str, value: &str) -> Result<(), WscError> {
+    fn set_sz(h: usize, name: &str, value: &str) -> Result<(), WscError> {
         let mut data: Vec<u8> = value.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
         data.extend_from_slice(&0u16.to_le_bytes()); // NUL terminator
         let wn = wide(name);
@@ -382,7 +385,7 @@ mod windows_impl {
         Ok(())
     }
 
-    fn set_dword(h: isize, name: &str, value: u32) -> Result<(), WscError> {
+    fn set_dword(h: usize, name: &str, value: u32) -> Result<(), WscError> {
         let wn = wide(name);
         let rc = unsafe {
             RegSetValueExW(
@@ -407,7 +410,7 @@ mod windows_impl {
             .to_string()
             .replace('/', "\\");
         let wsub = wide(&provider_key());
-        let mut h: isize = 0;
+        let mut h: usize = 0;
         let mut disp: u32 = 0;
         let rc = unsafe {
             RegCreateKeyExW(
@@ -451,7 +454,7 @@ mod windows_impl {
 
     pub(super) fn is_av_registered() -> bool {
         let wsub = wide(&provider_key());
-        let mut h: isize = 0;
+        let mut h: usize = 0;
         let rc = unsafe {
             RegOpenKeyExW(
                 HKEY_LOCAL_MACHINE,
