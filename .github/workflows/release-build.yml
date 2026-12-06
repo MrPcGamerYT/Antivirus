@@ -100,8 +100,15 @@ jobs:
             cat /tmp/npmci.log
             exit 1
           fi
-          if ! test -d node_modules/electron/dist; then
-            echo "::error::electron/dist missing — electron pkg: $(ls node_modules/electron 2>&1 | tr '\n' ',') path.txt: $(cat node_modules/electron/path.txt 2>/dev/null || echo none)"
+          # electron@43 has NO postinstall — the binary is fetched by its
+          # `install-electron` bin (new upstream flow).
+          if ! npx install-electron > /tmp/electron-install.log 2>&1; then
+            echo "::error::install-electron failed — $(tail -n 12 /tmp/electron-install.log | tr '\n' ' ')"
+            cat /tmp/electron-install.log
+            exit 1
+          fi
+          if ! test -f node_modules/electron/dist/electron.exe; then
+            echo "::error::electron/dist/electron.exe still missing — electron pkg: $(ls node_modules/electron 2>&1 | tr '\n' ',')"
             exit 1
           fi
           stage="../dist/ui"
