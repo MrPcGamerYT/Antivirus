@@ -59,6 +59,10 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     // detection; elsewhere: the 🔔 Simulate button drives the same pipeline).
     zray_realtime::registry_sentry::start_platform_watch();
 
+    // Windows Security Center: appear in Windows Security as the realtime
+    // AV provider (best-effort — Z-Ray Setup registers when elevated).
+    let _ = zray_realtime::wsc::register_av_provider();
+
     // Drain Cyber-HUD button presses so installer cards work under `zray gui`
     // (shield / smart-scan drain their own loops in their processes).
     let _ = std::thread::Builder::new()
@@ -335,7 +339,31 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     );
                     return Ok(());
                 }
-                let report = zray_cache::scan_with_cache(std::path::Path::new(&path));
+                let p = std::path::Path::new(&path);
+                if p.is_dir() {
+                    // Folder scans run as a background job with live progress
+                    // and cancel (same pipeline as 🌐 All Scan) — the HTTP
+                    // request must never block until the tree is done.
+                    return match crate::scanmode::start_all(p.to_path_buf()) {
+                        Ok(job) => {
+                            respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({ "ok": true, "job": true, "id": job.id() }),
+                            );
+                            Ok(())
+                        }
+                        Err(e) => {
+                            respond_json(
+                                &mut stream,
+                                "200 OK",
+                                &json!({ "ok": false, "error": e }),
+                            );
+                            Ok(())
+                        }
+                    };
+                }
+                let report = zray_cache::scan_with_cache(p);
                 match report {
                     Ok(r) => {
                         state.scans.fetch_add(1, Ordering::Relaxed);
@@ -1440,7 +1468,12 @@ function renderReport(r){
 async function scanPath(){
   const p=$('path').value.trim(); if(!p){return;}
   $('result').innerHTML='<div class="result muted">X-Raying '+esc(p)+' …</div>';
-  renderReport(await jpost('/api/scan',{path:p}));}
+  const r=await jpost('/api/scan',{path:p});
+  if(r&&r.job){ // folder → live-progress job, same UI as All Scan
+    $('result').innerHTML='';
+    document.querySelectorAll('.js-findings').forEach(e=>e.textContent='');
+    setPulse('scan','Z-Pulse: scanning folder…');pollProgress();return;}
+  renderReport(r||{error:'scan failed: no response'});}
 async function upload(name,bytes){
   $('result').innerHTML='<div class="result muted">scanning dropped file…</div>';
   const r=await fetch('/api/upload',{method:'POST',
@@ -1452,6 +1485,14 @@ drop.addEventListener('dragover',e=>{e.preventDefault();drop.classList.add('hot'
 drop.addEventListener('dragleave',()=>drop.classList.remove('hot'));
 drop.addEventListener('drop',async e=>{e.preventDefault();drop.classList.remove('hot');
   const f=e.dataTransfer.files[0]; if(!f)return;
+  // Electron shell exposes the real path (preload) — scan server-side with
+  // live progress instead of pushing gigabytes through the renderer.
+  const real=(window.zrayShell&&window.zrayShell.filePath(f))||f.path||'';
+  if(real){$('path').value=real;scanPath();return;}
+  if(f.size>64*1024*1024){
+    $('result').innerHTML='<div class="result err">Drop too large ('+
+      Math.round(f.size/1048576)+' MB) — type the file path and press Enter instead.</div>';
+    return;}
   upload(f.name,await f.arrayBuffer());});
 $('path').addEventListener('keydown',e=>{if(e.key==='Enter')scanPath();});
 

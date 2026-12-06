@@ -35,6 +35,7 @@ use crate::signatures::{
 use memmap2::MmapOptions;
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -334,13 +335,21 @@ fn name_has_double_extension(name: &str) -> bool {
     EXECUTABLE_EXTS.contains(&real) && VISIBLE_EXTS.contains(&visible)
 }
 
+/// Above this size the scan reads a bounded head sample instead of mapping
+/// the whole file — a multi-GB file must never make a scan look stuck.
+const GIANT_FILE: u64 = 512 * 1024 * 1024;
+/// Head-sample budget for giant files (bounded memory + bounded scan time).
+const GIANT_HEAD: usize = 32 * 1024 * 1024;
+
 /// Memory-map and analyze a file on disk (zero-copy).
 pub fn scan_file(path: &Path) -> Result<ScanReport> {
     let meta = std::fs::metadata(path).map_err(|e| EngineError::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
-    if meta.is_dir() {
+    // Only regular files: directories, FIFOs, sockets and devices are skipped
+    // (opening a FIFO would block forever — a classic "scan stuck").
+    if !meta.is_file() {
         return Err(EngineError::NotRegularFile(path.to_path_buf()));
     }
 
@@ -349,10 +358,31 @@ pub fn scan_file(path: &Path) -> Result<ScanReport> {
         return Ok(scan_bytes(Some(path.to_path_buf()), b""));
     }
 
-    let file = File::open(path).map_err(|e| EngineError::Io {
+    let mut file = File::open(path).map_err(|e| EngineError::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
+
+    // Giant files: bounded head sample so the verdict returns immediately.
+    if meta.len() > GIANT_FILE {
+        let mut buf = vec![0u8; GIANT_HEAD];
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            match file.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(EngineError::Io {
+                        path: path.to_path_buf(),
+                        source: e,
+                    })
+                }
+            }
+        }
+        buf.truncate(filled);
+        return Ok(scan_bytes(Some(path.to_path_buf()), &buf));
+    }
     // SAFETY: the map is read-only and only borrowed for the duration of this
     // function; concurrent external modification degrades gracefully to a torn
     // read (scan still completes, verdict still explainable).
@@ -392,6 +422,35 @@ pub fn worst_verdict<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_file_rejects_directories_and_specials() {
+        let dir = std::env::temp_dir().join("zray-engine-notfile-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let err = scan_file(&dir).expect_err("directory must not scan");
+        assert!(matches!(err, EngineError::NotRegularFile(_)), "{err:?}");
+    }
+
+    #[test]
+    fn giant_files_scan_from_a_bounded_head_sample() {
+        // Sparse >512MB file: full mapping+scan would take a long time;
+        // the head sample must return fast with a verdict.
+        let p = std::env::temp_dir().join("zray-engine-giant-test.bin");
+        let _ = std::fs::remove_file(&p);
+        {
+            let f = File::create(&p).expect("create");
+            f.set_len(GIANT_FILE + 1).expect("sparse len");
+            // Put a PE-ish marker inside the scanned head window.
+            use std::io::Write;
+            let mut f = f;
+            f.write_all(b"MZ").unwrap();
+        }
+        let t = std::time::Instant::now();
+        let rep = scan_file(&p).expect("giant scan completes");
+        assert!(t.elapsed().as_secs() < 30, "giant scan took too long");
+        assert!(rep.target_path.is_some());
+        let _ = std::fs::remove_file(&p);
+    }
     use crate::report::ThreatVerdict;
 
     #[test]

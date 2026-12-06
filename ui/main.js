@@ -70,7 +70,10 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true,
+      // Preload exposes webUtils.getFilePath — dropped-file scans use the
+      // real path (server-side scan, no renderer upload limits).
+      sandbox: false,
+      preload: require("path").join(__dirname, "preload.js"),
       webviewTag: false,        // Chromium is bundled; no external WebView
       webSecurity: true,
       safeDialogs: true,

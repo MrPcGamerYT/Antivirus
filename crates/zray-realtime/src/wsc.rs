@@ -70,6 +70,53 @@ pub struct SecurityCenterStatus {
     pub notes: Vec<String>,
 }
 
+/// Fixed GUID for Z-Ray's WSC antivirus provider entry — idempotent:
+/// every install updates the same key (Malwarebytes-style registration).
+pub const AV_PROVIDER_GUID: &str = "{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}";
+/// Display name shown by the Windows Security app.
+pub const AV_DISPLAY_NAME: &str = "Z-Ray Antivirus";
+/// `productState` = enabled + definitions up to date (`0x00041000`).
+pub const AV_PRODUCT_STATE_ON: u32 = 266_240;
+
+/// Register Z-Ray with the Windows Security Center as the realtime
+/// antivirus provider — the registry `Security Center\Provider` API that
+/// Malwarebytes and other AVs use to appear in Windows Security with a
+/// live productState. Requires Administrator; idempotent.
+pub fn register_av_provider() -> Result<(), WscError> {
+    #[cfg(windows)]
+    {
+        windows_impl::register_av()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(WscError::UnsupportedPlatform)
+    }
+}
+
+/// Remove Z-Ray's WSC provider entry (uninstall path).
+pub fn unregister_av_provider() -> Result<(), WscError> {
+    #[cfg(windows)]
+    {
+        windows_impl::unregister_av()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(WscError::UnsupportedPlatform)
+    }
+}
+
+/// Is Z-Ray currently registered as a Windows Security AV provider?
+pub fn av_provider_registered() -> bool {
+    #[cfg(windows)]
+    {
+        windows_impl::is_av_registered()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Query the Windows Security Center.
 pub fn query_security_center() -> Result<SecurityCenterStatus, WscError> {
     #[cfg(windows)]
@@ -100,11 +147,16 @@ pub fn coexistence_summary() -> String {
                 .filter(|p| !p.display_name.eq_ignore_ascii_case("Windows Defender"))
                 .map(|p| format!("{} ({})", p.display_name, p.state_description()))
                 .collect();
+            let reg = if av_provider_registered() {
+                "Z-Ray: registered as the Windows Security AV provider ✓"
+            } else {
+                "Z-Ray: not registered yet (install with Z-Ray Setup / admin)"
+            };
             if others.is_empty() {
-                format!("{defender}; ZRay runs alongside it as a second opinion scanner.")
+                format!("{defender}; {reg}; runs alongside Defender as a second opinion.")
             } else {
                 format!(
-                    "{defender}; other products: {}. ZRay coexists without unregistering anything.",
+                    "{defender}; other products: {}; {reg}; ZRay coexists without unregistering anything.",
                     others.join(", ")
                 )
             }
@@ -259,6 +311,166 @@ mod windows_impl {
         IEnumWbemClassObject, IWbemClassObject, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
         WBEM_FLAG_RETURN_IMMEDIATELY,
     };
+
+    // --- Security Center provider registration (registry-based API) ------
+    // The WMI AntiVirusProduct class is read-only for third parties;
+    // registration happens under
+    // HKLM\SOFTWARE\Microsoft\Security Center\Provider\Av_{GUID} — the
+    // mechanism Malwarebytes-style products use to appear in Windows
+    // Security with a live productState.
+
+    // NOTE: signatures must match the crate's existing advapi32 declarations
+    // (registry_sentry.rs) — Rust rejects redeclarations with other types.
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: usize,
+            subkey: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam: u32,
+            sa: *mut std::ffi::c_void,
+            result: *mut usize,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegOpenKeyExW(
+            hkey: usize,
+            subkey: *const u16,
+            reserved: u32,
+            sam: u32,
+            result: *mut usize,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: usize,
+            name: *const u16,
+            reserved: u32,
+            ty: u32,
+            data: *const u8,
+            len: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: usize) -> i32;
+        fn RegDeleteKeyW(hkey: usize, subkey: *const u16) -> i32;
+    }
+
+    /// `HKEY_LOCAL_MACHINE` (same representation the crate's registry
+    /// sentry uses for predefined handles).
+    const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
+    const KEY_WRITE: u32 = 0x20006;
+    const KEY_READ: u32 = 0x20019;
+    const KEY_WOW64_64KEY: u32 = 0x200;
+    const REG_SZ: u32 = 1;
+    const REG_DWORD: u32 = 4;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn provider_key() -> String {
+        format!(
+            "SOFTWARE\\Microsoft\\Security Center\\Provider\\Av_{}",
+            super::AV_PROVIDER_GUID
+        )
+    }
+
+    fn set_sz(h: usize, name: &str, value: &str) -> Result<(), WscError> {
+        let mut data: Vec<u8> = value.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        data.extend_from_slice(&0u16.to_le_bytes()); // NUL terminator
+        let wn = wide(name);
+        let rc =
+            unsafe { RegSetValueExW(h, wn.as_ptr(), 0, REG_SZ, data.as_ptr(), data.len() as u32) };
+        if rc != 0 {
+            return Err(WscError::Com(format!("RegSetValueExW({name}): {rc}")));
+        }
+        Ok(())
+    }
+
+    fn set_dword(h: usize, name: &str, value: u32) -> Result<(), WscError> {
+        let wn = wide(name);
+        let rc = unsafe {
+            RegSetValueExW(
+                h,
+                wn.as_ptr(),
+                0,
+                REG_DWORD,
+                value.to_le_bytes().as_ptr(),
+                4,
+            )
+        };
+        if rc != 0 {
+            return Err(WscError::Com(format!("RegSetValueExW({name}): {rc}")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_av() -> Result<(), WscError> {
+        let exe = std::env::current_exe()
+            .map_err(|e| WscError::Other(format!("current_exe: {e}")))?
+            .display()
+            .to_string()
+            .replace('/', "\\");
+        let wsub = wide(&provider_key());
+        let mut h: usize = 0;
+        let mut disp: u32 = 0;
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                wsub.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE | KEY_WOW64_64KEY,
+                std::ptr::null_mut(),
+                &mut h,
+                &mut disp,
+            )
+        };
+        if rc != 0 {
+            return Err(WscError::Com(format!(
+                "RegCreateKeyExW(Security Center\\Provider): {rc} (Administrator required)"
+            )));
+        }
+        let result = (|| {
+            set_sz(h, "displayName", super::AV_DISPLAY_NAME)?;
+            set_sz(h, "pathToSignedProductExe", &exe)?;
+            set_sz(h, "pathToSignedReportingExe", &exe)?;
+            set_dword(h, "productState", super::AV_PRODUCT_STATE_ON)
+        })();
+        unsafe { RegCloseKey(h) };
+        result
+    }
+
+    pub(super) fn unregister_av() -> Result<(), WscError> {
+        let wsub = wide(&provider_key());
+        let rc = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wsub.as_ptr()) };
+        // 2 = not found → already unregistered (idempotent).
+        if rc != 0 && rc != 2 {
+            return Err(WscError::Com(format!(
+                "RegDeleteKeyW(Security Center\\Provider): {rc}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_av_registered() -> bool {
+        let wsub = wide(&provider_key());
+        let mut h: usize = 0;
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                wsub.as_ptr(),
+                0,
+                KEY_READ | KEY_WOW64_64KEY,
+                &mut h,
+            )
+        };
+        if rc == 0 {
+            unsafe { RegCloseKey(h) };
+            true
+        } else {
+            false
+        }
+    }
 
     pub(super) fn query() -> Result<SecurityCenterStatus, WscError> {
         unsafe {
