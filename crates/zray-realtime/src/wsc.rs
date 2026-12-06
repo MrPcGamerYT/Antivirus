@@ -351,8 +351,7 @@ mod windows_impl {
         ) -> i32;
         fn RegCloseKey(hkey: usize) -> i32;
         fn RegDeleteKeyW(hkey: usize, subkey: *const u16) -> i32;
-        fn RegDeleteKeyExW(hkey: usize, subkey: *const u16, sam: u32, reserved: u32)
-            -> i32;
+        fn RegDeleteKeyExW(hkey: usize, subkey: *const u16, sam: u32, reserved: u32) -> i32;
     }
 
     /// `HKEY_LOCAL_MACHINE` (same representation the crate's registry
@@ -451,7 +450,8 @@ mod windows_impl {
         let wsub = wide(&provider_key());
         // Delete from the real 64-bit view explicitly, then clear any legacy
         // WOW64 32-bit copy (older builds wrote the 32-key flag by mistake).
-        let mut rc = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_64KEY, 0) };
+        let mut rc =
+            unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_64KEY, 0) };
         if rc != 0 && rc != 2 {
             let alt = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wsub.as_ptr()) };
             if alt == 0 || rc == 2 {
