@@ -92,8 +92,13 @@ jobs:
         run: |
           # Self-contained frameless Chromium window — the first-choice UI
           # engine (no WebView2 runtime, no installed browser required).
+          set -euo pipefail
           cd ui
-          npm ci --no-audit --no-fund
+          if ! npm ci --no-audit --no-fund > /tmp/npmci.log 2>&1; then
+            echo "::error::ui npm ci failed — $(tail -n 12 /tmp/npmci.log | tr '\n' ' ')"
+            cat /tmp/npmci.log
+            exit 1
+          fi
           stage="../dist/ui"
           rm -rf "$stage"
           mkdir -p "$stage"
@@ -101,16 +106,31 @@ jobs:
           # Z-Ray shell app files live beside electron.exe (package.json main)
           cp package.json main.js "$stage/"
           cp -r assets "$stage/"
-          # Proper Z-Ray identity on the shell executable
-          npx rcedit "$stage/electron.exe" \
-            --icon assets/icon.ico \
-            --version-string ProductName="Z-Ray" \
-            --version-string FileDescription="Z-Ray UI Shell" \
-            --version-string CompanyName="Team Z-Lag"
+          # Proper Z-Ray identity on the shell executable.
+          # (rcedit ships as a LIBRARY — no bin — so call its API, not npx.)
+          if ! node -e '
+            const rcedit = require("rcedit");
+            rcedit("../dist/ui/electron.exe", {
+              icon: "assets/icon.ico",
+              "version-string": {
+                ProductName: "Z-Ray",
+                FileDescription: "Z-Ray UI Shell",
+                CompanyName: "Team Z-Lag",
+                InternalName: "zray-ui",
+                OriginalFilename: "electron.exe"
+              }
+            }).then(() => console.log("electron.exe stamped")).catch(e => {
+              console.error(e); process.exit(1);
+            });
+          ' > /tmp/rcedit.log 2>&1; then
+            echo "::error::rcedit stamp failed — $(tail -n 8 /tmp/rcedit.log | tr '\n' ' ')"
+            cat /tmp/rcedit.log
+            exit 1
+          fi
           cd ..
           test -f dist/ui/electron.exe
           test -f dist/ui/main.js
-          echo "Electron shell staged ($(du -sh dist/ui | cut -f1))"
+          echo "Electron shell staged"
 
       - name: Package windows assets
         shell: bash
