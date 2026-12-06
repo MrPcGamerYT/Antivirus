@@ -567,7 +567,7 @@ fn open_key(key_path: &str) -> Result<usize, String> {
     const HKEY_CURRENT_USER: usize = 0x8000_0001;
     const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
     const KEY_READ: u32 = 0x20019;
-    const KEY_WOW64_64KEY: u32 = 0x200;
+    const KEY_WOW64_64KEY: u32 = 0x0100; // winreg.h: 64-key view (0x0200 is the 32-key flag)
     const KEY_SET_VALUE: u32 = 0x0002;
     const ERROR_SUCCESS: i32 = 0;
 
@@ -1412,7 +1412,7 @@ fn read_key(key_path: &str) -> Result<usize, String> {
     const HKEY_CURRENT_USER: usize = 0x8000_0001;
     const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
     const KEY_READ: u32 = 0x20019;
-    const KEY_WOW64_64KEY: u32 = 0x200;
+    const KEY_WOW64_64KEY: u32 = 0x0100; // winreg.h: 64-key view (0x0200 is the 32-key flag)
 
     let lower = key_path.to_lowercase();
     let (root, rest) = if lower.starts_with("hklm\\") || lower.starts_with("hkey_local_machine\\") {

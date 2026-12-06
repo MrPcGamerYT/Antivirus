@@ -83,10 +83,16 @@ Section "Z-Ray (required)" SEC_MAIN
   ; Windows Security Center — register Z-Ray as the realtime AV provider.
   ; Registry Security Center\Provider API: the mechanism Malwarebytes-style
   ; products use to appear in Windows Security with a live productState.
+  ; Explicit 64-bit registry view: Windows Security reads the 64-bit view on
+  ; x64; a 32-bit NSIS default would write into WOW6432Node where nobody looks.
+  SetRegView 32
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  SetRegView 64
   WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "displayName" "Z-Ray Antivirus"
   WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedProductExe" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedReportingExe" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "productState" 266240
+  SetRegView 32
 
   ; Bundled Electron UI shell — self-contained frameless Chromium engine
   ; (first-choice UI; no WebView2 runtime or installed browser needed).
@@ -169,6 +175,9 @@ Section "Uninstall"
 
   ; --- Registry -----------------------------------------------------------
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayShield"
+  SetRegView 64
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  SetRegView 32
   DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
   DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
   DeleteRegKey HKLM "Software\ZRay"
