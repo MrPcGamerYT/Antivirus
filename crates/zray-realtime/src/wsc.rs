@@ -371,15 +371,11 @@ mod windows_impl {
     }
 
     fn set_sz(h: isize, name: &str, value: &str) -> Result<(), WscError> {
-        let mut data: Vec<u8> = value
-            .encode_utf16()
-            .flat_map(|c| c.to_le_bytes())
-            .collect();
+        let mut data: Vec<u8> = value.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
         data.extend_from_slice(&0u16.to_le_bytes()); // NUL terminator
         let wn = wide(name);
-        let rc = unsafe {
-            RegSetValueExW(h, wn.as_ptr(), 0, REG_SZ, data.as_ptr(), data.len() as u32)
-        };
+        let rc =
+            unsafe { RegSetValueExW(h, wn.as_ptr(), 0, REG_SZ, data.as_ptr(), data.len() as u32) };
         if rc != 0 {
             return Err(WscError::Com(format!("RegSetValueExW({name}): {rc}")));
         }
@@ -388,9 +384,7 @@ mod windows_impl {
 
     fn set_dword(h: isize, name: &str, value: u32) -> Result<(), WscError> {
         let wn = wide(name);
-        let rc = unsafe {
-            RegSetValueExW(h, wn.as_ptr(), 0, REG_DWORD, &value.to_le_bytes(), 4)
-        };
+        let rc = unsafe { RegSetValueExW(h, wn.as_ptr(), 0, REG_DWORD, &value.to_le_bytes(), 4) };
         if rc != 0 {
             return Err(WscError::Com(format!("RegSetValueExW({name}): {rc}")));
         }
