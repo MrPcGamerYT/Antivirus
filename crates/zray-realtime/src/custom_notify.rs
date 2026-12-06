@@ -1559,21 +1559,23 @@ mod win {
             SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
 
             // Hover-pause progress bar along the bottom edge.
+            // Inset the bar so it stays inside the card's rounded corners
+            // (a square bar poking past the rounding looked broken).
             let bar_bg = RectW {
-                left: 6,
+                left: 16,
                 top: h - 8,
-                right: w - 6,
+                right: w - 16,
                 bottom: h - 4,
             };
             let bb = CreateSolidBrush(COLOR_BAR_BG);
             FillRect(hdc, &bar_bg, bb);
             DeleteObject(bb);
-            let filled = ((w - 12) as f32 * card.anim.progress()) as i32;
+            let filled = ((w - 32) as f32 * card.anim.progress()) as i32;
             if filled > 0 {
                 let bar_fg = RectW {
-                    left: 6,
+                    left: 16,
                     top: h - 8,
-                    right: 6 + filled,
+                    right: 16 + filled,
                     bottom: h - 4,
                 };
                 let bf = CreateSolidBrush(accent);

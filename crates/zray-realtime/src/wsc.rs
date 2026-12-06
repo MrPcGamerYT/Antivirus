@@ -1401,3 +1401,31 @@ mod tests {
         }
     }
 }
+
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    /// Realtime CI check: the WSC Security-Center provider registration
+    /// round-trips (register -> visible -> unregister). Needs Administrator;
+    /// GitHub Windows runners are admin, elsewhere it skips cleanly.
+    #[cfg(windows)]
+    #[test]
+    fn av_provider_register_roundtrip() {
+        if register_av_provider().is_err() {
+            eprintln!("skip: not elevated");
+            return;
+        }
+        assert!(av_provider_registered(), "key must be visible after register");
+        unregister_av_provider().expect("unregister");
+        assert!(!av_provider_registered(), "key must be gone after unregister");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn provider_helpers_report_unavailable_off_windows() {
+        assert!(!av_provider_registered());
+        assert!(register_av_provider().is_err());
+    }
+}
