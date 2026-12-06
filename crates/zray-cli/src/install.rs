@@ -76,8 +76,13 @@ fn dirs_home() -> PathBuf {
 /// Run `reg.exe` quietly (Windows only).
 #[cfg(windows)]
 fn reg(args: &[&str]) -> Result<(), String> {
-    let out = Command::new("reg")
-        .args(args)
+    let mut cmd = Command::new("reg");
+    cmd.args(args);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("spawn reg.exe: {e}"))?;
     if out.status.success() {
@@ -240,8 +245,13 @@ fn windows_post_install(dir: &Path, installed_exe: &Path) -> Result<(), String> 
 
 #[cfg(windows)]
 fn add_user_path(dir: &Path) -> Result<(), String> {
-    let current = Command::new("reg")
-        .args(["query", r"HKCU\Environment", "/v", "Path"])
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", r"HKCU\Environment", "/v", "Path"]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let current = cmd
         .output()
         .ok()
         .and_then(|o| {
@@ -422,8 +432,13 @@ pub fn uninstall() -> Result<(), String> {
 
 #[cfg(windows)]
 fn remove_user_path() -> Result<(), String> {
-    let current = Command::new("reg")
-        .args(["query", r"HKCU\Environment", "/v", "Path"])
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", r"HKCU\Environment", "/v", "Path"]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let current = cmd
         .output()
         .ok()
         .and_then(|o| {

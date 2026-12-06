@@ -595,16 +595,19 @@ const SIM_SIGNATURE: &str = "1.413.240.0";
 
 #[cfg(windows)]
 fn powershell(command: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
-    let out = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            command,
-        ])
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        command,
+    ])
+    .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let out = cmd
         .output()
         .map_err(|e| format!("spawn powershell: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();

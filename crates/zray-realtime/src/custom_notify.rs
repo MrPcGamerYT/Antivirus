@@ -182,7 +182,7 @@ fn action_buttons(kind: CardKind) -> Vec<CardButton> {
     };
     vec![
         CardButton {
-            label: "✅ Allow / Trust",
+            label: "✅ Allow & Trust",
             action: allow,
         },
         CardButton {
@@ -194,7 +194,7 @@ fn action_buttons(kind: CardKind) -> Vec<CardButton> {
             action: quarantine,
         },
         CardButton {
-            label: "🔎 Open Full Z-Ray",
+            label: "🔎 Inspect in Z-Ray",
             action: CardAction::OpenFull,
         },
     ]
@@ -343,8 +343,8 @@ pub struct Rect {
     pub h: i32,
 }
 
-pub const CARD_W: i32 = 430;
-pub const CARD_H: i32 = 245;
+pub const CARD_W: i32 = 440;
+pub const CARD_H: i32 = 255;
 const CARD_MARGIN: i32 = 16;
 const CARD_GAP: i32 = 10;
 pub const MAX_STACK: usize = 3;
@@ -1423,10 +1423,10 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "✅ Allow / Trust",
+                "✅ Allow & Trust",
                 "↩️ Undo Registry Key",
                 "🗄️ Quarantine",
-                "🔎 Open Full Z-Ray"
+                "🔎 Inspect in Z-Ray"
             ]
         );
         // Threat cards wire Allow → whitelist, Undo → registry revert.
@@ -1449,10 +1449,10 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "✅ Allow / Trust",
+                "✅ Allow & Trust",
                 "↩️ Undo Registry Key",
                 "🗄️ Quarantine",
-                "🔎 Open Full Z-Ray"
+                "🔎 Inspect in Z-Ray"
             ]
         );
 
@@ -1468,10 +1468,10 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "✅ Allow / Trust",
+                "✅ Allow & Trust",
                 "↩️ Undo Registry Key",
                 "🗄️ Quarantine",
-                "🔎 Open Full Z-Ray"
+                "🔎 Inspect in Z-Ray"
             ]
         );
         // Optimizer Allow → trust-in-place (keeps the tweak).
@@ -1569,7 +1569,7 @@ mod tests {
         assert!(out.contains(WATERMARK), "watermark present");
         assert!(out.contains("THREAT INTERCEPTED"), "header present");
         assert!(out.contains("steals browser passwords"), "cause present");
-        assert!(out.contains("[✅ Allow / Trust]"), "buttons present");
+        assert!(out.contains("[✅ Allow & Trust]"), "buttons present");
         // Accent renders as a 24-bit ANSI border (#FF3B5C → rgb 255;59;92).
         assert!(out.contains("\x1b[38;2;255;59;92m"), "accent color present");
     }

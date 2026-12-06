@@ -185,6 +185,10 @@ fn harden_path(path: &Path, is_dir: bool) {
         if is_dir {
             cmd.arg("/T").arg("/C");
         }
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         let _ = cmd.status();
     }
 }

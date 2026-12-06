@@ -861,9 +861,13 @@ fn windows_persistence() -> Vec<PersistItem> {
         r"HKLM\Software\Microsoft\Windows\CurrentVersion\RunOnce",
     ];
     for key in reg_keys {
-        let out = std::process::Command::new("reg")
-            .args(["query", key])
-            .output();
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query", key]);
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = cmd.output();
         if let Ok(out) = out {
             let text = String::from_utf8_lossy(&out.stdout);
             for (name, data) in parse_reg_query(&text) {
@@ -1147,8 +1151,8 @@ pub fn open_deep_view(path: &Path, port: u16) {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
-                // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP — no console window.
-                cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+                // CREATE_NO_WINDOW — never flash a console for the daemon.
+                cmd.creation_flags(0x0800_0000);
             }
             let _ = cmd.spawn();
         }

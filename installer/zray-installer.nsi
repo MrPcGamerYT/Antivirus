@@ -60,6 +60,9 @@ Var StartMenuFolder
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_STARTMENU "Application" $StartMenuFolder
 !insertmacro MUI_PAGE_INSTFILES
+; Phase 5: offer launching the UI + Z-Pulse tray shield right after setup.
+!define MUI_FINISHPAGE_RUN "$INSTDIR\zray.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch Z-Ray Antivirus & Z-Pulse Tray Shield now"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -79,9 +82,9 @@ Section "Z-Ray (required)" SEC_MAIN
 
   ; --- Start Menu + Desktop shortcuts -------------------------------------
   CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
-  CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
+  CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Z-Ray Antivirus.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
   CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Uninstall.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortCut "$DESKTOP\Z-Ray.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
+  CreateShortCut "$DESKTOP\Z-Ray Antivirus.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
 
   ; --- Context menu: Scan with Z-Ray (files + folders) --------------
   WriteRegStr HKCR "${PRODUCT_CTX_MENU}" "" "🛡️ Scan with Z-Ray X-Ray"
@@ -104,6 +107,8 @@ Section "Z-Ray (required)" SEC_MAIN
 
   ; Auto-start the Z-Pulse tray shield at logon (all users)
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse" '"$INSTDIR\${PRODUCT_EXE}" tray'
+  ; Spec ZRayShield: full Z-Ray boot (UI + tray) on user sign-in.
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayShield" '"$INSTDIR\${PRODUCT_EXE}"'
 
   ; --- Uninstaller + Add/Remove Programs entry ----------------------------
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -149,6 +154,7 @@ Section "Uninstall"
   DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
 
   ; --- Registry -----------------------------------------------------------
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayShield"
   DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
   DeleteRegKey HKLM "Software\ZRay"
 
