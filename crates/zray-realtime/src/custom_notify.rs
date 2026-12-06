@@ -1054,7 +1054,9 @@ mod win {
                         CardAction::AllowWhitelist
                         | CardAction::AllowInstall
                         | CardAction::TrustOptimizer
-                        | CardAction::RestoreAllow => (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX),
+                        | CardAction::RestoreAllow => {
+                            (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX)
+                        }
                         _ => (BTN_GHOST_BG, BTN_GHOST_BD, BTN_GHOST_TX),
                     };
                     let selected = (di.item_state & ODS_SELECTED) != 0;
@@ -1071,15 +1073,7 @@ mod win {
                         let pen = CreatePen(PS_SOLID, 2, border);
                         let old_brush = SelectObject(hdc, brush);
                         let old_pen = SelectObject(hdc, pen);
-                        RoundRect(
-                            hdc,
-                            rc.left,
-                            rc.top,
-                            rc.right,
-                            rc.bottom,
-                            8,
-                            8,
-                        );
+                        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
                         SelectObject(hdc, old_pen);
                         SelectObject(hdc, old_brush);
                         DeleteObject(pen);
