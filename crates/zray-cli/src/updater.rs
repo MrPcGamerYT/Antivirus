@@ -183,8 +183,7 @@ pub fn http_get(url: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    if let Ok(out) = curl.output()
-    {
+    if let Ok(out) = curl.output() {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
@@ -202,8 +201,7 @@ pub fn http_get(url: &str) -> Result<String, String> {
             use std::os::windows::process::CommandExt;
             ps.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        if let Ok(out) = ps.output()
-        {
+        if let Ok(out) = ps.output() {
             if out.status.success() {
                 return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
             }

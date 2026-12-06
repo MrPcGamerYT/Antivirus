@@ -607,9 +607,7 @@ fn powershell(command: &str) -> Result<String, String> {
         command,
     ])
     .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let out = cmd
-        .output()
-        .map_err(|e| format!("spawn powershell: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("spawn powershell: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {

@@ -82,9 +82,7 @@ fn reg(args: &[&str]) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("spawn reg.exe: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("spawn reg.exe: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {

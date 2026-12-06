@@ -1440,7 +1440,15 @@ fn main() {
             // reach the parent terminal (GUI-subsystem processes start with
             // NULL standard handles).
             let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
-            let h = CreateFileW(name.as_ptr(), 0x4000_0000, 0x0000_0002, std::ptr::null_mut(), 3, 0, 0);
+            let h = CreateFileW(
+                name.as_ptr(),
+                0x4000_0000,
+                0x0000_0002,
+                std::ptr::null_mut(),
+                3,
+                0,
+                0,
+            );
             if h != 0 && h != -1 {
                 const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // (DWORD)-11
                 const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // (DWORD)-12

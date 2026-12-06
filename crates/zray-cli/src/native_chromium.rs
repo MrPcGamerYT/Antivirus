@@ -314,10 +314,7 @@ mod win {
         ) -> i32;
         fn FindWindowW(class: *const u16, title: *const u16) -> isize;
         fn SetForegroundWindow(hwnd: isize) -> i32;
-        fn EnumWindows(
-            cb: Option<extern "system" fn(isize, isize) -> i32>,
-            lparam: isize,
-        ) -> i32;
+        fn EnumWindows(cb: Option<extern "system" fn(isize, isize) -> i32>, lparam: isize) -> i32;
         fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
@@ -765,8 +762,7 @@ mod win {
     // ------------- external `--app` Chromium fallback (hybrid) -------------
 
     /// HWND of the external `--app` window (0 = none).
-    static EXTERNAL_HWND: std::sync::atomic::AtomicIsize =
-        std::sync::atomic::AtomicIsize::new(0);
+    static EXTERNAL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
     fn env_dir(name: &str) -> Option<PathBuf> {
         std::env::var_os(name).map(PathBuf::from)
@@ -946,7 +942,11 @@ mod win {
     /// `WS_POPUP | WS_THICKFRAME | WS_VISIBLE`, dark DWM frame, rounded
     /// corners, `zray.ico`, centered at MAIN_W x MAIN_H.
     unsafe fn style_external_main(hwnd: isize) {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_THICKFRAME | WS_VISIBLE as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            WS_POPUP | WS_THICKFRAME | WS_VISIBLE as isize,
+        );
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !WS_EX_APPWINDOW as isize);
         apply_dark_mode(hwnd);
@@ -1374,8 +1374,7 @@ mod win {
                 st.detail = "WebView2 entrypoint missing — standalone Chromium window".into();
             } else {
                 st.status = "failed";
-                st.detail =
-                    "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
+                st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
             }
             return;
         }
