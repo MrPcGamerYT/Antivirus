@@ -927,7 +927,7 @@ pub fn original_value(key_path: &str, value_name: &str) -> Option<String> {
 /// records optimizer / startup / license / hostile writes (with their exact
 /// translation summaries), attaches a created file, renders the Cyber-HUD
 /// cards, and auto-blocks the hostile write. Used by the dashboard
-/// "🔔 Simulate Optimizer Registry Tweaks" button and the test-suite.
+/// the dashboard feed and the unit tests.
 pub fn simulate_optimizer_tweaks() -> Result<Value, String> {
     const INSTALLER: &str = r"C:\Program Files\PC Tweak Pro\setup.exe";
     let session = begin_installer(4242, INSTALLER);

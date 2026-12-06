@@ -2,6 +2,42 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.6.0 — Professional Notification UI, Working Tray Options, Zero Test Artifacts
+
+### Notification cards (the exact issues in the screenshot)
+- **Buttons painted properly**: the owner-draw handler compared against the
+  wrong Win32 constant (`ODT_BUTTON` is 3, the code had 1 = `ODT_LISTBOX`),
+  so every action button rendered as a blank white box. Fixed — buttons now
+  draw in the dashboard's primary/ghost/danger styles with centered labels.
+- **No more overlapping rows**: taller card (275px) with dedicated bands —
+  cause box, brand watermark, button row and progress bar no longer collide.
+- **Text wraps and ellipsizes correctly**: the "word ellipsis" flag held
+  `DT_RTLREADING`'s value; cause/path now use `DT_WORDBREAK | DT_EDITCONTROL
+  | DT_END_ELLIPSIS` so long summaries wrap inside the rounded box.
+- **Professional button labels**: `Allow & Trust / Undo Changes / Quarantine /
+  Inspect` (emoji removed — GDI renders them unreliably).
+- Detection-cause badge emoji dropped for consistent rendering across the
+  GDI card, HTML popup and dashboard.
+
+### Tray options — actually work, look official
+- Plain-text menu (no emoji tofu): Open Dashboard, Quick Scan (Processes),
+  Scan File or Archive..., Pause Shield (15 minutes / 1 hour), Resume Shield,
+  Open Quarantine Vault, Exit Z-Ray.
+- **State-aware menu**: pause items gray out while paused, Resume grays out
+  while running.
+- **Options now show results**: scans open a visible report console instead
+  of `CREATE_NO_WINDOW` (which made them look dead); Open Quarantine Vault
+  opens the dashboard vault instead of an invisible console listing.
+- Removed the "Test Custom Z-Ray Notification" entry.
+
+### Zero test subjects in the product UI
+- Removed the dashboard's Simulate Optimizer/Installer/Trojanized buttons,
+  the /notify-popup preview buttons, their JS and the dead simulate API
+  routes; empty states no longer say "press simulate".
+- The HTML popup never falls back to a fake `fake_crack.bat` threat card —
+  with nothing real to show it closes itself.
+- Removed the demo notification card entirely.
+
 ## v1.5.0 — Working Title-Bar, Real Tray Icon & Crash-Proof Scans
 
 ### Fixed
@@ -20,6 +56,21 @@ All notable changes to Z-Ray Antivirus & X-Ray Security.
   as a fallback) — the tray now matches the app window.
 - **Notification progress bar** sits inside the rounded toast card instead
   of poking square edges past the corners.
+
+### Auto-updater — checks and installs by itself, never a silent skip
+- Background auto-check on start + every 6 hours: downloads the GitHub
+  release, verifies SHA-256, swaps the binary (with rollback so a failed
+  swap never leaves no program), then restarts through a detached waiter
+  after the tray icon is closed cleanly (no ghost icons).
+- **Permission problems are solved, not skipped**: when the install
+  directory is not writable (e.g. Program Files) the verified download is
+  handed to an elevated helper (UAC) that finishes the swap after exit;
+  declining elevation shows a clear "needs Administrator — not skipped"
+  notification card.
+- Active scans defer the update cycle (a restart never kills a running
+  job); network hiccups just retry next cycle.
+- `zray gui` now logs Windows Security registration failures instead of
+  swallowing them; the Update panel documents the behavior.
 
 ### Tests (CI realtime)
 - Folder `/api/scan` returns a job instantly; `/api/scan/progress` and

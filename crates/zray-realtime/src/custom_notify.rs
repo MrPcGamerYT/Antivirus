@@ -4,8 +4,8 @@
 //! * [`CardSpec`] / [`CardAnimator`] / [`card_slot`] — platform-neutral card
 //!   model, 60 FPS slide-in/fade-out + hover-pause countdown state machine,
 //!   and bottom-right stacking geometry (unit-tested on every OS).
-//! * [`render_console`] — cross-platform test renderer used on Linux/macOS
-//!   and by `zray gui`'s notification preview.
+//! * [`render_console`] — cross-platform console renderer used for
+//!   Linux/macOS feedback and unit tests.
 //! * `#[cfg(windows)] win` — the real Win32 implementation: `WS_POPUP`
 //!   layered topmost tool window (`WS_EX_NOACTIVATE` = gamer-safe, never
 //!   steals focus), `SPI_GETWORKAREA` placement, `WM_TIMER` @16 ms,
@@ -182,19 +182,19 @@ fn action_buttons(kind: CardKind) -> Vec<CardButton> {
     };
     vec![
         CardButton {
-            label: "✅ Allow & Trust",
+            label: "Allow & Trust",
             action: allow,
         },
         CardButton {
-            label: "↩️ Undo Registry Key",
+            label: "Undo Changes",
             action: undo,
         },
         CardButton {
-            label: "🗄️ Quarantine",
+            label: "Quarantine",
             action: quarantine,
         },
         CardButton {
-            label: "🔎 Inspect in Z-Ray",
+            label: "Inspect",
             action: CardAction::OpenFull,
         },
     ]
@@ -344,7 +344,7 @@ pub struct Rect {
 }
 
 pub const CARD_W: i32 = 440;
-pub const CARD_H: i32 = 255;
+pub const CARD_H: i32 = 275;
 const CARD_MARGIN: i32 = 16;
 const CARD_GAP: i32 = 10;
 pub const MAX_STACK: usize = 3;
@@ -430,18 +430,6 @@ pub fn notify_clean(path: &Path, micros: u64) -> Result<(), NotifyError> {
         "No malicious indicators found.",
         Some(micros),
         &path.display().to_string(),
-    ))
-}
-
-/// Fire a live demo card (tray menu / GUI preview button).
-pub fn demo() -> Result<(), NotifyError> {
-    show(CardSpec::for_verdict(
-        ThreatVerdict::MaliciousThreat,
-        r"C:\Users\you\Downloads\fake_crack.bat",
-        "Pretends to be a patcher, but secretly extracts browser passwords to a \
-         Discord Webhook (https://discord.com/api/webhooks/1099…/SECRETTOKEN).",
-        None,
-        "demo",
     ))
 }
 
@@ -860,10 +848,11 @@ mod win {
     const DT_CENTER: u32 = 0x0001;
     const DT_VCENTER: u32 = 0x0004;
     const DT_SINGLELINE: u32 = 0x0020;
-    const DT_WORDELLIPSIS: u32 = 0x00020000;
+    const DT_WORDBREAK: u32 = 0x00000010;
+    const DT_EDITCONTROL: u32 = 0x00002000;
     const DT_END_ELLIPSIS: u32 = 0x00008000;
     const DT_NOPREFIX: u32 = 0x00000800;
-    const ODT_BUTTON: u32 = 1;
+    const ODT_BUTTON: u32 = 3; // Win32: ODT_BUTTON=3 (1 is ODT_LISTBOX)
     const ODA_DRAWITEM: u32 = 1;
     const ODS_SELECTED: u32 = 0x0001;
     const BS_OWNERDRAW: u32 = 0x0000_000B;
@@ -900,7 +889,7 @@ mod win {
     const BTN_DANGER_BG: u32 = rgb(0x3A, 0x10, 0x20);
     const BTN_DANGER_BD: u32 = rgb(0x7A, 0x20, 0x38);
     const BTN_DANGER_TX: u32 = rgb(0xFF, 0xB3, 0xC0);
-    const RB_BADGE: &str = "🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:";
+    const RB_BADGE: &str = "EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:";
 
     const fn rgb(r: u8, g: u8, b: u8) -> u32 {
         r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
@@ -912,11 +901,11 @@ mod win {
     }
 
     /// Accent of the card that owns a given action (pressed-button border).
-    fn hex_accent_from_action(_action: CardAction) -> u32 {
-        // Cards are single-accent; resolve from the live card state.
+    fn hex_accent_from_action(_action: CardAction, hwnd: isize) -> u32 {
         let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
         guard
-            .first()
+            .iter()
+            .find(|(h, _)| *h == hwnd)
             .map(|(_, c)| hex_accent(&c.spec))
             .unwrap_or(rgb(0x00, 0xF5, 0xD4))
     }
@@ -1061,7 +1050,7 @@ mod win {
                     };
                     let selected = (di.item_state & ODS_SELECTED) != 0;
                     let (fill, border, text) = if selected {
-                        let accent = hex_accent_from_action(action);
+                        let accent = hex_accent_from_action(action, hwnd);
                         (bg, accent, COLOR_WHITE)
                     } else {
                         (bg, bd, tx)
@@ -1090,13 +1079,13 @@ mod win {
                         };
                         SetBkMode(hdc, TRANSPARENT);
                         SetTextColor(hdc, text);
-                        // font_body lives on the card state.
+                        // Small font keeps every label inside the button box.
                         let font = {
                             let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
                             guard
                                 .iter()
                                 .find(|(h, _)| *h == hwnd)
-                                .map(|(_, c)| c.font_body)
+                                .map(|(_, c)| c.font_small)
                                 .unwrap_or(0)
                         };
                         if font != 0 {
@@ -1373,7 +1362,7 @@ mod win {
             let btn_h = 26i32;
             let btn_w = 98i32;
             let mut bx = 14i32;
-            let by = rect.h - btn_h - 14;
+            let by = rect.h - btn_h - 18;
             for (i, b) in buttons.iter().enumerate() {
                 let label = wide(b.label);
                 let name = wide("BUTTON");
@@ -1477,7 +1466,7 @@ mod win {
                 path.as_ptr(),
                 -1,
                 &mut path_rect,
-                DT_LEFT | DT_WORDELLIPSIS | DT_NOPREFIX,
+                DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
             // Exact-cause box — the dashboard's .exact-reason-highlight:
@@ -1487,7 +1476,7 @@ mod win {
                 left: 14,
                 top: 68,
                 right: w - 14,
-                bottom: h - 52,
+                bottom: h - 70,
             };
             let bx = CreateSolidBrush(COLOR_BOX);
             FillRect(hdc, &box_rect, bx);
@@ -1495,7 +1484,7 @@ mod win {
             let line_pen = CreatePen(PS_SOLID, 1, COLOR_LINE);
             let old_pen = SelectObject(hdc, line_pen);
             let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            RoundRect(hdc, 14, 68, w - 14, h - 52, 10, 10);
+            RoundRect(hdc, 14, 68, w - 14, h - 70, 10, 10);
             SelectObject(hdc, old_brush);
             SelectObject(hdc, old_pen);
             DeleteObject(line_pen);
@@ -1504,7 +1493,7 @@ mod win {
                 left: 15,
                 top: 69,
                 right: 19,
-                bottom: h - 53,
+                bottom: h - 71,
             };
             let sb = CreateSolidBrush(accent);
             FillRect(hdc, &stripe, sb);
@@ -1530,8 +1519,8 @@ mod win {
             let mut cause_rect = RectW {
                 left: 26,
                 top: 94,
-                right: w - 24,
-                bottom: h - 58,
+                right: w - 28,
+                bottom: h - 76,
             };
             let cause = wide(&card.spec.cause);
             SetTextColor(hdc, COLOR_WHITE);
@@ -1541,15 +1530,15 @@ mod win {
                 cause.as_ptr(),
                 -1,
                 &mut cause_rect,
-                DT_LEFT | DT_WORDELLIPSIS | DT_NOPREFIX,
+                DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
             // Watermark.
             let mut wm_rect = RectW {
                 left: 16,
-                top: h - 48,
+                top: h - 64,
                 right: w - 16,
-                bottom: h - 32,
+                bottom: h - 50,
             };
             let wm = wide(WATERMARK);
             SetTextColor(hdc, COLOR_WATERMARK);
@@ -1607,12 +1596,7 @@ mod tests {
         let labels: Vec<&str> = spec.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "✅ Allow & Trust",
-                "↩️ Undo Registry Key",
-                "🗄️ Quarantine",
-                "🔎 Inspect in Z-Ray"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
         // Threat cards wire Allow → whitelist, Undo → registry revert.
         assert_eq!(spec.buttons[0].action, CardAction::AllowWhitelist);
@@ -1633,12 +1617,7 @@ mod tests {
         let labels: Vec<&str> = unlic.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "✅ Allow & Trust",
-                "↩️ Undo Registry Key",
-                "🗄️ Quarantine",
-                "🔎 Inspect in Z-Ray"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
 
         let opt = CardSpec::for_verdict(
@@ -1652,12 +1631,7 @@ mod tests {
         let labels: Vec<&str> = opt.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "✅ Allow & Trust",
-                "↩️ Undo Registry Key",
-                "🗄️ Quarantine",
-                "🔎 Inspect in Z-Ray"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
         // Optimizer Allow → trust-in-place (keeps the tweak).
         assert_eq!(opt.buttons[0].action, CardAction::TrustOptimizer);
@@ -1754,7 +1728,7 @@ mod tests {
         assert!(out.contains(WATERMARK), "watermark present");
         assert!(out.contains("THREAT INTERCEPTED"), "header present");
         assert!(out.contains("steals browser passwords"), "cause present");
-        assert!(out.contains("[✅ Allow & Trust]"), "buttons present");
+        assert!(out.contains("[Allow & Trust]"), "buttons present");
         // Accent renders as a 24-bit ANSI border (#FF3B5C → rgb 255;59;92).
         assert!(out.contains("\x1b[38;2;255;59;92m"), "accent color present");
     }
@@ -1777,6 +1751,5 @@ mod tests {
         assert!(r.is_ok());
         let r = notify_clean(std::path::Path::new("/tmp/ok"), 47);
         assert!(r.is_ok());
-        assert!(demo().is_ok());
     }
 }

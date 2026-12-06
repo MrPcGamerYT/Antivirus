@@ -56,12 +56,21 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     }
 
     // Live installer & registry sentry (Windows: real key diff + installer
-    // detection; elsewhere: the 🔔 Simulate button drives the same pipeline).
+    // detection; elsewhere the platform watcher reports simulated state).
     zray_realtime::registry_sentry::start_platform_watch();
 
     // Windows Security Center: appear in Windows Security as the realtime
     // AV provider (best-effort — Z-Ray Setup registers when elevated).
-    let _ = zray_realtime::wsc::register_av_provider();
+    // Failures are logged (never a silent skip) and shown in the WSC panel.
+    match zray_realtime::wsc::register_av_provider() {
+        Ok(()) => {}
+        #[cfg(windows)]
+        Err(e) => eprintln!(
+            "[zray] Windows Security sync not registered: {e} — run `zray install` or Setup as Administrator"
+        ),
+        #[cfg(not(windows))]
+        Err(_) => {}
+    }
 
     // Drain Cyber-HUD button presses so installer cards work under `zray gui`
     // (shield / smart-scan drain their own loops in their processes).
@@ -625,31 +634,6 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     }
                 }
             }
-            ("POST", "/api/registry/simulate/optimizer") => {
-                match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
-                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => {
-                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
-                    }
-                }
-            }
-            ("POST", "/api/registry/simulate/installer") => {
-                match zray_realtime::registry_sentry::simulate_installer() {
-                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => {
-                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
-                    }
-                }
-            }
-            ("POST", "/api/registry/simulate/trojanized")
-            | ("POST", "/api/registry/simulate/hijack") => {
-                match zray_realtime::registry_sentry::simulate_hijack() {
-                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => {
-                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
-                    }
-                }
-            }
             ("GET", "/api/sentry") => {
                 let snap = zray_realtime::registry_sentry::snapshot();
                 let value = serde_json::to_value(&snap)
@@ -756,14 +740,6 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                             respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
                         }
                     },
-                }
-            }
-            ("POST", "/api/sentry/simulate") => {
-                match zray_realtime::registry_sentry::simulate_optimizer_tweaks() {
-                    Ok(v) => respond_json(&mut stream, "200 OK", &v),
-                    Err(e) => {
-                        respond_json(&mut stream, "200 OK", &json!({ "ok": false, "error": e }))
-                    }
                 }
             }
             ("POST", "/api/processes") => {
@@ -1128,7 +1104,6 @@ color:var(--accent);margin-bottom:8px}
 </div>
 <div id="drawer">
   <div class="dh"><span>🔔 DETECTION DRAWER</span><span class="sp"></span>
-    <button class="mini ghost" onclick="openNotifyPreview()" style="padding:2px 8px">open popup</button>
     <button class="mini ghost" onclick="$('drawer').classList.remove('on')" style="padding:2px 8px">✕</button></div>
   <div id="drawerBody"><span class="muted">no recent detections</span></div>
 </div>
@@ -1283,8 +1258,9 @@ color:var(--accent);margin-bottom:8px}
 <!-- ======================= UPDATE ======================= -->
 <section class="panel" id="p-update">
   <h2>⬆ Dual Auto-Updater</h2>
-  <div class="sub">GitHub release binary — SHA-256 verified, atomic swap,
-    zero restart.</div>
+  <div class="sub">Auto-checks on start and every 6 hours, installs
+    SHA-256-verified GitHub releases and restarts automatically.
+    Permission problems are reported with an elevated retry — never skipped.</div>
   <div class="grid" style="grid-template-columns:1fr">
     <div class="card">
       <h2 style="font-size:13.5px">Engine binary</h2>
@@ -1311,17 +1287,13 @@ color:var(--accent);margin-bottom:8px}
     revert, installer lifecycle sessions, and the native Chromium notification preview.</div>
   <div class="card">
     <div class="row" style="margin-top:0">
-      <button onclick="regSim('optimizer')">Simulate Optimizer Tweaks</button>
-      <button onclick="regSim('installer')">Simulate Installer</button>
-      <button onclick="regSim('trojanized')">Simulate Trojanized Optimizer</button>
-      <button onclick="openNotifyPreview()">Open /notify-popup Preview</button>
       <span class="sub" id="seMsg" style="margin:0"></span>
     </div>
     <div class="sub" id="seSummary" style="margin-top:8px"></div>
     <table id="seTable" style="margin-top:10px"><thead><tr>
       <th>When</th><th>Badge</th><th>Process</th><th>Key / value</th><th>Change</th>
       <th>Translation</th><th></th></tr></thead>
-      <tbody><tr><td colspan="7" class="muted">no registry activity yet — press simulate</td></tr></tbody></table>
+      <tbody><tr><td colspan="7" class="muted">no registry activity yet</td></tr></tbody></table>
   </div>
 </section>
 
@@ -1363,7 +1335,7 @@ async function jpost(u,body,headers){const r=await fetch(u,{method:'POST',
   return r.json();}
 
 /* ---------- Phase 5 §4: reason banners + nav helper ---------- */
-const RB_BADGE='🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:';
+const RB_BADGE='EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:';
 const KW_RE=new RegExp('\\b('+'registry|Run key|Startup|startup folder|scheduled task|webhook|'+
  'patcher|crack|keygen|optimizer|autorun|shortcut|DLL|EXE|BAT|CMD|PS1|vbs|browser password|'+
  'passwords|token|exfiltrat|hijack|persistence|side-load|sideload|injection|hollowing|'+
@@ -1703,7 +1675,7 @@ async function loadSentry(){
       (a.files?a.files.length:0)+' file(s) · state: '+esc(a.state);
   } else sum.textContent='';
   if(!s.events.length){
-    tb.innerHTML='<tr><td colspan="7" class="muted">no registry activity yet — press simulate</td></tr>';return;}
+    tb.innerHTML='<tr><td colspan="7" class="muted">no registry activity yet</td></tr>';return;}
   let html='';
   s.events.forEach(e=>{
     const b=SE_BADGE[e.explanation.badge]||SE_BADGE.other;
@@ -1728,13 +1700,6 @@ async function sentryRevert(id){
   const r=await jpost('/api/registry/revert',{id});
   $('seMsg').textContent=r.ok?('✓ '+r.detail):('revert failed: '+(r.error||''));
   loadSentry();}
-async function regSim(kind){
-  $('seMsg').textContent='simulating '+kind+'…';
-  const r=await jpost('/api/registry/simulate/'+kind);
-  $('seMsg').textContent=r.ok?(('✓ '+(r.summary||('simulated '+kind+' — '+
-    (r.events?r.events.length:0)+' event(s)')))):('simulate failed: '+(r.error||''));
-  loadSentry();}
-function openNotifyPreview(){window.open('/notify-popup','zray-notify');}
 
 /* ---------- deep X-Ray link (?file=) ---------- */
 (function(){
