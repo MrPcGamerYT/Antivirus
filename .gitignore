@@ -7,3 +7,6 @@ vanguard.cache.json
 # python dev-tool bytecode
 __pycache__/
 *.pyc
+
+# test canary residue
+*ZRay_Canary.docx

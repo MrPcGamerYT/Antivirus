@@ -22,10 +22,10 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 /// Main native window size (spec).
 #[cfg(windows)]
-pub const MAIN_W: i32 = 1240;
+pub const MAIN_W: i32 = 1400;
 /// Main native window size (spec).
 #[cfg(windows)]
-pub const MAIN_H: i32 = 800;
+pub const MAIN_H: i32 = 900;
 
 /// Title of the main native desktop window (also the focus-lookup token).
 #[cfg(windows)]
@@ -97,8 +97,8 @@ pub fn show_desktop_error(msg: &str) {
 }
 
 /// HTML titlebar window controls (`/api/window/{minimize,maximize,close,drag}`)
-/// — acts on whichever main window is live (embedded WebView2 HWND or the
-/// external `--app` Chromium fallback). Phase 5 §3.
+/// — acts on whichever main window is live (standalone `--app` Chromium or
+/// the native shell). Phase 5 §3.
 pub fn window_command(cmd: &str) -> bool {
     #[cfg(windows)]
     {
@@ -760,10 +760,12 @@ mod win {
             .to_string()
     }
 
-    // ------------- external `--app` Chromium fallback (hybrid) -------------
+    // ------------- standalone `--app` Chromium window (engine) -------------
 
     /// HWND of the external `--app` window (0 = none).
     static EXTERNAL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+    /// HWND of the native shell window (0 = not created yet).
+    static NATIVE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
     fn env_dir(name: &str) -> Option<PathBuf> {
         std::env::var_os(name).map(PathBuf::from)
@@ -837,8 +839,7 @@ mod win {
         }
     }
 
-    /// Installed Chromium-family browser (Edge / Chrome / Brave) for the
-    /// hybrid fallback when the WebView2 runtime is absent.
+    /// Installed Chromium-family browser — the primary UI engine.
     fn find_browser() -> Option<PathBuf> {
         let pf86 = env_dir("ProgramFiles(x86)");
         let pf = env_dir("ProgramFiles");
@@ -851,8 +852,14 @@ mod win {
         };
         for rel in [
             r"Microsoft\Edge\Application\msedge.exe",
+            r"Microsoft\Edge Beta\Application\msedge.exe",
+            r"Microsoft\Edge Dev\Application\msedge.exe",
             r"Google\Chrome\Application\chrome.exe",
+            r"Google\Chrome Beta\Application\chrome.exe",
             r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Vivaldi\Application\vivaldi.exe",
+            r"Chromium\Application\chrome.exe",
+            r"Opera\opera.exe",
         ] {
             push(&pf86, rel);
             push(&pf, rel);
@@ -863,10 +870,27 @@ mod win {
                 return Some(cand);
             }
         }
-        for exe in ["msedge.exe", "chrome.exe", "brave.exe"] {
+        for exe in [
+            "msedge.exe",
+            "chrome.exe",
+            "brave.exe",
+            "vivaldi.exe",
+            "opera.exe",
+        ] {
             if let Some(p) = app_paths(exe) {
                 if p.is_file() {
                     return Some(p);
+                }
+            }
+        }
+        // Last resort: whatever is on PATH.
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                for exe in ["msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe"] {
+                    let p = dir.join(exe);
+                    if p.is_file() {
+                        return Some(p);
+                    }
                 }
             }
         }
@@ -1001,7 +1025,7 @@ mod win {
         let _ = std::thread::Builder::new()
             .name("zray-chromium-hook".into())
             .spawn(move || {
-                for _ in 0..100 {
+                for _ in 0..150 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     let wins = find_windows(&token, native_hwnd);
                     if let Some(h) = wins.first().copied() {
@@ -1009,12 +1033,32 @@ mod win {
                             style_external_main(h);
                         }
                         EXTERNAL_HWND.store(h, Ordering::SeqCst);
-                        // The embedded shell bows out — the external window
-                        // is now the main UI.
+                        // The native shell bows out — the standalone
+                        // Chromium window is now the main UI.
                         unsafe {
                             ShowWindow(native_hwnd, SW_HIDE);
                         }
+                        // Chromium can re-apply its own frame while the
+                        // page loads — restyle once more after it settles.
+                        std::thread::sleep(std::time::Duration::from_millis(1400));
+                        unsafe {
+                            if IsWindow(h) != 0 {
+                                style_external_main(h);
+                            }
+                        }
                         return;
+                    }
+                }
+                // No window appeared — tell the user on the native shell.
+                unsafe {
+                    let sp = GetWindowLongPtrW(native_hwnd, GWLP_USERDATA) as *mut HostState;
+                    if !sp.is_null() {
+                        let st = &mut *sp;
+                        st.status = "no-browser";
+                        st.detail =
+                            "Chromium window did not appear — install Edge, Chrome, or Brave"
+                                .into();
+                        InvalidateRect(native_hwnd, std::ptr::null(), 0);
                     }
                 }
             });
@@ -1058,7 +1102,7 @@ mod win {
 
     struct HostState {
         url: String,
-        /// `starting` | `ready` | `no-runtime` | `failed`
+        /// `starting` | `ready` | `external` | `no-browser` | `no-runtime` | `failed`
         status: &'static str,
         detail: String,
         env: *mut c_void,
@@ -1338,30 +1382,26 @@ mod win {
     unsafe fn webview_start(hwnd: isize, st: &mut HostState) {
         st.status = "starting";
         st.detail.clear();
-        // Hybrid (Phase 5): embedded WebView2 first; when the runtime is
-        // missing, fall back to an external `--app` Chromium window instead
-        // of the GDI canvas (canvas remains the last resort if both fail).
+        // Phase 5 v4 (user decision): the standalone Chromium `--app`
+        // window IS the engine — WebView2 is never even probed when a
+        // Chromium-family browser exists (Edge ships with every Windows).
+        if spawn_external_main(&st.url, hwnd) {
+            st.status = "external";
+            st.detail = "standalone Chromium window".into();
+            return;
+        }
+        // Zero Chromium-family browsers on this machine — only then does
+        // the legacy WebView2 path run, and the canvas is the last resort.
         let Some(dll) = find_webview2_dll() else {
-            if spawn_external_main(&st.url, hwnd) {
-                st.status = "external";
-                st.detail = "WebView2 runtime not found — standalone Chromium window".into();
-            } else {
-                st.status = "no-runtime";
-                st.detail =
-                    "EmbeddedBrowserWebView.dll not found (WebView2 runtime missing)".into();
-            }
+            st.status = "no-browser";
+            st.detail = "No Chromium browser found — install Edge, Chrome, or Brave".into();
             return;
         };
         let wd = wide(&dll.display().to_string());
         let hmod = LoadLibraryW(wd.as_ptr());
         if hmod == 0 {
-            if spawn_external_main(&st.url, hwnd) {
-                st.status = "external";
-                st.detail = "WebView2 DLL load failed — standalone Chromium window".into();
-            } else {
-                st.status = "no-runtime";
-                st.detail = format!("failed to load {}", dll.display());
-            }
+            st.status = "no-browser";
+            st.detail = format!("No Chromium browser ({} won't load)", dll.display());
             return;
         }
         st.hmod = hmod;
@@ -1370,13 +1410,8 @@ mod win {
             b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr(),
         );
         if proc == 0 {
-            if spawn_external_main(&st.url, hwnd) {
-                st.status = "external";
-                st.detail = "WebView2 entrypoint missing — standalone Chromium window".into();
-            } else {
-                st.status = "failed";
-                st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
-            }
+            st.status = "no-browser";
+            st.detail = "No Chromium browser — WebView2 entrypoint missing".into();
             return;
         }
         let ud = wide(&user_data_dir());
@@ -1392,8 +1427,8 @@ mod win {
         let hr = create(1, 0, ud.as_ptr(), std::ptr::null_mut(), h as *mut c_void);
         handler_release(h);
         if hr < 0 {
-            st.status = "failed";
-            st.detail = format!("CreateWebViewEnvironmentWithOptionsInternal: {hr:#x}");
+            st.status = "no-browser";
+            st.detail = format!("No Chromium browser — WebView2 env failed ({hr:#x})");
         }
     }
 
@@ -1553,10 +1588,17 @@ mod win {
             COL_TEXT,
         );
         let (msg, col) = match st.status {
-            "starting" => ("Starting embedded Chromium (WebView2)…", COL_ACCENT),
-            "external" => ("Launching standalone Chromium window…", COL_ACCENT),
-            "no-runtime" => ("WebView2 runtime not found — static canvas mode", COL_RED),
-            _ => ("WebView2 failed to start", COL_RED),
+            "starting" => ("Launching standalone Chromium window…", COL_ACCENT),
+            "external" => ("Standalone Chromium is opening…", COL_ACCENT),
+            "no-browser" => (
+                "No Chromium browser found — install Microsoft Edge, Chrome, or Brave",
+                COL_RED,
+            ),
+            "no-runtime" => (
+                "WebView2 runtime not found — install a Chromium browser",
+                COL_RED,
+            ),
+            _ => ("Z-Ray UI failed to start", COL_RED),
         };
         let mut sr = Rect {
             left: 40,
@@ -1931,6 +1973,7 @@ mod win {
                 return;
             }
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(st) as isize);
+            NATIVE_HWND.store(hwnd, Ordering::SeqCst);
             let sp = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut HostState;
             let stref = &mut *sp;
             apply_dark_mode(hwnd);
@@ -1968,6 +2011,36 @@ mod win {
     }
 
     pub(super) fn focus_existing() -> bool {
+        // 1) Live standalone Chromium — revive/focus it.
+        let ext = EXTERNAL_HWND.load(Ordering::SeqCst);
+        if ext != 0 && unsafe { IsWindow(ext) } != 0 {
+            unsafe {
+                ShowWindow(ext, SW_RESTORE);
+                SetForegroundWindow(ext);
+            }
+            return true;
+        }
+        // 2) Chromium was closed — relaunch the engine from the native
+        //    shell (its canvas shows the launching state until the new
+        //    window appears, then the hook hides the shell again).
+        let native = NATIVE_HWND.load(Ordering::SeqCst);
+        if native != 0 && unsafe { IsWindow(native) } != 0 {
+            unsafe {
+                ShowWindow(native, SW_SHOW);
+                let sp = GetWindowLongPtrW(native, GWLP_USERDATA) as *mut HostState;
+                if !sp.is_null() {
+                    let st = &mut *sp;
+                    if st.status != "starting" {
+                        st.status = "starting";
+                        st.detail.clear();
+                        webview_start(native, st);
+                        InvalidateRect(native, std::ptr::null(), 0);
+                    }
+                }
+            }
+            return true;
+        }
+        // 3) First-run race — focus whatever titled window exists.
         let Some(h) = main_hwnd() else {
             return false;
         };

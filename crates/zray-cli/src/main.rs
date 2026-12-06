@@ -938,7 +938,14 @@ fn default_tray_roots() -> Vec<PathBuf> {
         .filter(|p| p.is_dir())
         .collect();
     if roots.is_empty() {
-        roots.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        // Never fall back to the cwd — a repo/test-workspace cwd would get
+        // watched (and its signature-string fixtures quarantined). Create
+        // and watch ~/Downloads instead.
+        let dl = home.join("Downloads");
+        let _ = std::fs::create_dir_all(&dl);
+        if dl.is_dir() {
+            roots.push(dl);
+        }
     }
     roots
 }

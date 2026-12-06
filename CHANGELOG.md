@@ -2,6 +2,47 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.2.0 — Standalone Chromium Engine (No WebView2 Dependency)
+
+### Phase 5 v4 — Chromium IS the engine (user decision)
+- **Standalone `--app` Chromium launches first, always** — WebView2 is
+  never probed when a Chromium-family browser exists, so a missing *or
+  broken* WebView2 runtime (present registry key, dead install) can no
+  longer hijack startup into the dead WebView2 path / fallback canvas.
+  WebView2 remains only for machines with zero Chromium browsers; the
+  GDI canvas with an install-a-browser hint is the last resort.
+- **Browser discovery**: Edge / Chrome / Brave + Beta/Dev channels,
+  Vivaldi, Chromium, Opera — system + per-user installs, `App Paths`
+  registry, and `PATH` search.
+- **Window size increased to 1400×900** (was 1240×800).
+- Launch hook polls up to 15 s, re-applies the frameless style after the
+  page settles (Chromium can re-add its own frame), and shows
+  "Chromium window did not appear" on the shell if the launch fails.
+- Reopening from the tray / second double-click **relaunches Chromium**
+  when its window was closed (native shell shows the launching state).
+
+## v1.1.0 — Zero Console · Frameless Chromium · Reason Banners
+
+### Phase 5 v3
+- **Zero Console**: `windows_subsystem = "windows"` + console re-attach
+  only when args are present; `CREATE_NO_WINDOW` on every workspace
+  `Command`.
+- **Launch flow**: no-args / `zray gui` boots server + registry sentry +
+  Z-Pulse tray + main window; tray click / **Open Z-Ray Dashboard**
+  refocuses; window ✕ hides to tray.
+- **Frameless main window** (1240×800) with HTML titlebar — glowing
+  shield, `Z-RAY · EXPLAINABLE SECURITY BY TEAM Z-LAG`, radar pill, 🔔
+  bell drawer, `─ □ ✕` → `/api/window/{minimize,maximize,close,drag}`.
+- **Always-highlighted detection reason banners**
+  (`.exact-reason-highlight`) in every view: severity neon borders,
+  `🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:` badge,
+  `<mark class="reason-chip">` keyword chips.
+- **Overview hero**: Z-Pulse radar orb + three glass action cards.
+- **Notification popup**: 440×255 glass card, slide-in, hover-pause,
+  four spec buttons incl. **🔎 Inspect in Z-Ray**.
+- **NSIS**: finish-page launch prompt, `Z-Ray Antivirus.lnk` shortcuts,
+  HKCU `ZRayShield` Run entry.
+
 ## v1.0.0 — Standalone Embedded WebView2 Desktop (Zero External Browsers)
 
 ### Phase 5 v2 — in-process WebView2 host
