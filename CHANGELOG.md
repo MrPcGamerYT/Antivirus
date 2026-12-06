@@ -2,6 +2,32 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.5.0 — Working Title-Bar, Real Tray Icon & Crash-Proof Scans
+
+### Fixed
+- **Title-bar controls act on the right window**: min/max/close and window
+  commands targeted the hidden native fallback HWND instead of the attached
+  Electron shell — buttons now drive the visible window.
+- **The window is actually draggable**: frameless drag via CSS
+  `-webkit-app-region` on the dashboard title bar and the notification
+  popup; buttons stay clickable inside the drag region.
+- **Mid-scan freezes can't happen**: smart/all scan pipelines run inside
+  `catch_unwind` and always reach `finish()` (even on panic), so the job
+  state can never wedge `running`; a panicking file no longer kills its
+  worker thread.
+- **Tray icon = the real Z-Ray app icon**: the tray loads the shipped
+  `zray.ico` once and uses it in every state (procedural icons remain only
+  as a fallback) — the tray now matches the app window.
+- **Notification progress bar** sits inside the rounded toast card instead
+  of poking square edges past the corners.
+
+### Tests (CI realtime)
+- Folder `/api/scan` returns a job instantly; `/api/scan/progress` and
+  `/api/status` keep answering while it runs; cancel always drains it.
+- Cancelled scans always finish; panic-wrapper payload reporting.
+- Windows WSC provider register → visible → unregister round-trip
+  (elevated runners; clean skip elsewhere).
+
 ## v1.4.0 — Windows Security Sync + Stuck-Scan Fixes
 
 ### Scan engine — never stuck

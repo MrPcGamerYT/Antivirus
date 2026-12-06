@@ -220,6 +220,17 @@ fn truncate(s: &str, max: usize) -> String {
 // Job registry (one active scan at a time — CLI and dashboard share it)
 // ---------------------------------------------------------------------------
 
+/// Stringified panic payload (used by the crash-proof scan wrappers).
+fn panic_message(e: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = e.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = e.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
 static ACTIVE: OnceLock<Mutex<Option<Arc<ScanJob>>>> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -457,6 +468,23 @@ fn scan_one(job: &ScanJob, path: &Path) {
 
 impl ScanJob {
     fn run_smart(self: &Arc<Self>) {
+        // Crash-proof wrapper: whatever happens inside the pipeline, the job
+        // must reach `finish()` so `running` never sticks (a stuck job = the
+        // dashboard freeze the user saw mid-scan).
+        let this = Arc::clone(self);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run_smart_inner()));
+        if let Err(e) = res {
+            let msg = panic_message(&e);
+            if self.lock().running {
+                self.finish(serde_json::json!({
+                    "mode": "smart",
+                    "error": format!("scan crashed: {msg}"),
+                }));
+            }
+        }
+    }
+
+    fn run_smart_inner(self: &Arc<Self>) {
         let mut stages: Vec<String> = Vec::new();
 
         // --- Stage 1: live process & memory hollowing sweep ---------------
@@ -588,7 +616,8 @@ impl ScanJob {
                 if self.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                scan_one(self, f);
+                let _ =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan_one(self, f)));
                 drop_files += 1;
                 let mut g = self.lock();
                 g.percent = 60.0 + 40.0 * (i as f64 + 1.0) / total;
@@ -642,6 +671,22 @@ impl ScanJob {
 
 impl ScanJob {
     fn run_all(self: &Arc<Self>, root: PathBuf) {
+        // Crash-proof wrapper (see run_smart): always finish, never wedge.
+        let this = Arc::clone(self);
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run_all_inner(root)));
+        if let Err(e) = res {
+            let msg = panic_message(&e);
+            if self.lock().running {
+                self.finish(serde_json::json!({
+                    "mode": "all",
+                    "error": format!("scan crashed: {msg}"),
+                }));
+            }
+        }
+    }
+
+    fn run_all_inner(self: &Arc<Self>, root: PathBuf) {
         self.set_stage("indexing filesystem");
         {
             let mut g = self.lock();
@@ -685,7 +730,9 @@ impl ScanJob {
                     if i >= files.len() {
                         break;
                     }
-                    scan_one(&job, &files[i]);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        scan_one(&job, &files[i])
+                    }));
                     let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut g = job.lock();
                     g.percent = 3.0 + 97.0 * d as f64 / total.max(1) as f64;
@@ -1299,6 +1346,36 @@ mod tests {
             "readable files must still be indexed, got {files:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancelled_all_scan_still_finishes() {
+        // A cancelled scan must always reach an outcome — never wedge the
+        // dashboard in a "running" state (the mid-scan freeze bug).
+        let _gate = crate::temp_gate::lock();
+        let dir = std::env::temp_dir().join(format!("zray-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..24 {
+            std::fs::write(dir.join(format!("f{i}.txt")), format!("file {i}")).unwrap();
+        }
+        let job = Arc::new(ScanJob::new(1006, "all"));
+        job.cancel.store(true, Ordering::Relaxed);
+        job.run_all(dir.clone());
+        assert!(!job.snapshot().running, "cancelled scan must finish");
+        let outcome = job.lock().outcome.clone().expect("outcome");
+        assert!(outcome.cancelled, "outcome must record cancellation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_wrapper_reports_panic_payload() {
+        let boxed: Box<dyn std::any::Any + Send> = Box::new("boom".to_string());
+        assert_eq!(panic_message(&*boxed), "boom");
+        let boxed2: Box<dyn std::any::Any + Send> = Box::new(String::from("bang"));
+        assert_eq!(panic_message(&*boxed2), "bang");
+        let boxed3: Box<dyn std::any::Any + Send> = Box::new(42_u32);
+        assert_eq!(panic_message(&*boxed3), "unknown panic");
     }
 
     #[test]

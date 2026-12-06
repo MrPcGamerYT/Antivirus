@@ -1066,6 +1066,8 @@ background:var(--danger);box-shadow:0 0 6px var(--danger)}
 border-radius:6px;font-size:12px;padding:0;letter-spacing:1px}
 #tb .tb-ctl button:hover{background:#152038;color:var(--txt)}
 #tb .tb-ctl button:last-child:hover{background:#7A1526;color:#fff}
+#tb{-webkit-app-region:drag;app-region:drag}
+#tb button{-webkit-app-region:no-drag;app-region:no-drag}
 body{padding-top:36px}
 aside{top:36px;height:calc(100vh - 36px)}
 
@@ -1743,3 +1745,87 @@ refresh();setInterval(refresh,15000);loadVault();
 </script>
 </body>
 </html>"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(addr: std::net::SocketAddr, head: &str, body: &str) -> String {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        let mut req = head.to_string();
+        if !body.is_empty() {
+            req.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+        } else {
+            req.push_str("\r\n");
+        }
+        let _ = s.write_all(req.as_bytes());
+        let _ = s.flush();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn folder_scan_route_starts_job_and_status_stays_live() {
+        // Realtime contract: POST /api/scan on a folder hands back a job
+        // id instantly, /api/progress and /api/status keep answering while
+        // it runs, and cancel() always drains it (no stuck-scan state).
+        let _gate = crate::temp_gate::lock();
+        let dir = std::env::temp_dir().join(format!("zray-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("x.txt"), b"clean file for route test").unwrap();
+        std::fs::write(dir.join("y.txt"), b"another clean file").unwrap();
+
+        let state = Arc::new(AppState {
+            started: Instant::now(),
+            scans: AtomicUsize::new(0),
+            last_scan: Mutex::new(None),
+            update_lock: Mutex::new(()),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let st = Arc::clone(&state);
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((stream, _)) = listener.accept() {
+                    let st = Arc::clone(&st);
+                    let _ = handle_connection(stream, &st);
+                }
+            }
+        });
+
+        // 1. folder scan returns a job handle immediately
+        let resp = send(
+            addr,
+            "POST /api/scan HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n",
+            &serde_json::json!({ "path": dir }).to_string(),
+        );
+        assert!(resp.contains("\"job\":true"), "got: {resp}");
+
+        // 2. progress + status answer while the job is active
+        let prog = send(addr, "GET /api/scan/progress HTTP/1.1\r\nHost: t\r\n", "");
+        assert!(prog.contains("\"id\""), "progress while running: {prog}");
+        let status = send(addr, "GET /api/status HTTP/1.1\r\nHost: t\r\n", "");
+        assert!(
+            status.contains("\"version\""),
+            "status while running: {status}"
+        );
+
+        // 3. cancel drains the job so nothing stays "running"
+        let _ = send(addr, "POST /api/scan/cancel HTTP/1.1\r\nHost: t\r\n", "");
+        for _ in 0..200 {
+            if crate::scanmode::take_outcome().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            crate::scanmode::progress().is_none(),
+            "job must be finished and cleared after cancel"
+        );
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

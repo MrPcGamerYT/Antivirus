@@ -195,6 +195,13 @@ fn open_hook() -> &'static std::sync::Mutex<Option<OpenHook>> {
 }
 
 /// Register the "open/focus the dashboard window" action (Phase 5 §1.2).
+/// Tray shows THIS icon file (the real Z-Ray app icon) in every state.
+/// Call once before [`run`]; procedural icons remain as a fallback.
+pub fn set_app_icon_file(path: std::path::PathBuf) {
+    let _ = APP_ICON_FILE.set(path);
+}
+static APP_ICON_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 pub fn set_open_dashboard_hook<F: Fn() + Send + Sync + 'static>(f: F) {
     *open_hook().lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
 }
@@ -422,6 +429,14 @@ mod win {
         fn GetCursorPos(pt: *mut PointW) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn CreateIconIndirect(info: *const IconInfoW) -> isize;
+        fn LoadImageW(
+            hinst: isize,
+            name: *const u16,
+            typ: u32,
+            cx: isize,
+            cy: isize,
+            fu: u32,
+        ) -> isize;
         fn DestroyIcon(icon: isize) -> i32;
         fn LoadCursorW(hinst: isize, name: *const u16) -> isize;
         fn GetModuleHandleW(name: *const u16) -> isize;
@@ -475,6 +490,9 @@ mod win {
     const NIM_ADD: u32 = 0;
     const NIM_MODIFY: u32 = 1;
     const NIM_DELETE: u32 = 2;
+    const IMAGE_ICON: u32 = 1;
+    const LR_LOADFROMFILE: u32 = 0x0010;
+    const LR_DEFAULTSIZE: u32 = 0x0040;
     const NIF_MESSAGE: u32 = 0x1;
     const NIF_ICON: u32 = 0x2;
     const NIF_TIP: u32 = 0x4;
@@ -728,12 +746,43 @@ mod win {
         FRAME.store(f, Ordering::Relaxed);
     }
 
+    /// The real Z-Ray icon (loaded once from the app's .ico) — used for
+    /// every tray state so the tray always matches the app window.
+    fn shared_app_icon() -> isize {
+        static H: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+        *H.get_or_init(|| {
+            let Some(p) = super::APP_ICON_FILE.get() else {
+                return 0;
+            };
+            let w = wide(&p.to_string_lossy());
+            unsafe {
+                LoadImageW(
+                    0,
+                    w.as_ptr(),
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                )
+            }
+        })
+    }
+
+    fn icon_for(state: TrayState, frame: usize) -> isize {
+        let app = shared_app_icon();
+        if app != 0 {
+            app
+        } else {
+            unsafe { build_icon(state, frame) }
+        }
+    }
+
     unsafe fn refresh_icon(state: TrayState, frame: usize, ctrl: &PulseControl) {
         let hwnd = HOST_HWND.load(Ordering::Relaxed);
         if hwnd == 0 {
             return;
         }
-        let icon = build_icon(state, frame);
+        let icon = icon_for(state, frame);
         if icon == 0 {
             return;
         }
@@ -896,7 +945,7 @@ mod win {
             }
             HOST_HWND.store(hwnd, Ordering::Relaxed);
 
-            let icon = build_icon(TrayState::IdleProtected, 0);
+            let icon = icon_for(TrayState::IdleProtected, 0);
             CURRENT_ICON.store(icon, Ordering::Relaxed);
             let tip = TrayState::IdleProtected.tooltip(0);
             let mut d = make_data(hwnd, icon, &tip);

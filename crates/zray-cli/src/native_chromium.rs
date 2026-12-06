@@ -33,7 +33,7 @@ pub const MAIN_WINDOW_TITLE: &str = "Z-Ray — Z-Pulse Command Center";
 
 /// Embedded app icon (materialized for `WM_SETICON` + the GDI canvas).
 #[cfg(windows)]
-const ICON_BYTES: &[u8] = include_bytes!(concat!(
+pub(crate) const ICON_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../assets/zray.ico"
 ));
@@ -1453,12 +1453,18 @@ mod win {
     /// interactive drag. Targets whichever main window is live (embedded
     /// WebView2 HWND or the external `--app` fallback).
     pub(super) fn window_command(cmd: &str) -> bool {
-        let Some(h) = main_hwnd() else {
-            return false;
+        // The attached Electron shell IS the visible UI — never act on the
+        // hidden native fallback window while a shell exists (that made the
+        // titlebar buttons and drag dead).
+        let ext = EXTERNAL_HWND.load(Ordering::SeqCst);
+        let h = if ext != 0 && unsafe { IsWindow(ext) } != 0 {
+            ext
+        } else {
+            match main_hwnd() {
+                Some(n) if unsafe { IsWindow(n) } != 0 => n,
+                _ => return false,
+            }
         };
-        if unsafe { IsWindow(h) } == 0 {
-            return false;
-        }
         unsafe {
             match cmd {
                 "minimize" => ShowWindow(h, SW_MINIMIZE) != 0,
@@ -1472,6 +1478,12 @@ mod win {
                 }
                 "close" => ShowWindow(h, SW_HIDE) != 0, // close-to-tray
                 "drag" => {
+                    // Frameless Electron windows move natively through CSS
+                    // `-webkit-app-region: drag`; the SC_MOVE fallback is
+                    // only for the native shell window.
+                    if h == ext {
+                        return true;
+                    }
                     ReleaseCapture();
                     SendMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0) != 0
                 }
@@ -1526,7 +1538,9 @@ position:relative;transform:translateX(30px);opacity:0;will-change:transform,opa
 transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 #card.in{transform:translateY(0);opacity:1}
 #card.out{opacity:0;transition:opacity .25s ease-in}
-.top{display:flex;align-items:center;gap:9px}
+.top{display:flex;align-items:center;gap:9px;
+-webkit-app-region:drag;app-region:drag}
+#card button{-webkit-app-region:no-drag;app-region:no-drag}
 .shield{width:38px;height:38px;border-radius:10px;
 filter:drop-shadow(0 0 8px rgba(0,245,212,.5));animation:glow 2.2s infinite ease-in-out}
 @keyframes glow{0%,100%{filter:drop-shadow(0 0 5px rgba(0,245,212,.3))}

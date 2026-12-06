@@ -1068,6 +1068,14 @@ fn cmd_tray(paths: Vec<PathBuf>) -> i32 {
             .join(", ")
     );
 
+    // Tray icon = the real Z-Ray app icon (written once to temp).
+    #[cfg(windows)]
+    {
+        let icon_path = std::env::temp_dir().join("zray-tray-icon.ico");
+        if std::fs::write(&icon_path, crate::native_chromium::ICON_BYTES).is_ok() {
+            zray_realtime::tray::set_app_icon_file(icon_path);
+        }
+    }
     match zray_realtime::tray::run(Arc::clone(&control)) {
         Ok(()) => {}
         Err(zray_realtime::tray::TrayError::UnsupportedPlatform) => {

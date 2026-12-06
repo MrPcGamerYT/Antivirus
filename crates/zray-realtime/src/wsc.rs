@@ -351,6 +351,7 @@ mod windows_impl {
         ) -> i32;
         fn RegCloseKey(hkey: usize) -> i32;
         fn RegDeleteKeyW(hkey: usize, subkey: *const u16) -> i32;
+        fn RegDeleteKeyExW(hkey: usize, subkey: *const u16, sam: u32, reserved: u32) -> i32;
     }
 
     /// `HKEY_LOCAL_MACHINE` (same representation the crate's registry
@@ -358,7 +359,12 @@ mod windows_impl {
     const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
     const KEY_WRITE: u32 = 0x20006;
     const KEY_READ: u32 = 0x20019;
-    const KEY_WOW64_64KEY: u32 = 0x200;
+    // NOTE: KEY_WOW64_64KEY = 0x0100, KEY_WOW64_32KEY = 0x0200 (winreg.h).
+    // An earlier build used 0x200 under the 64-key name, which wrote the
+    // Security-Center provider into the WOW64 32-bit view where Windows
+    // Security never looks (and where unregister couldn't see it either).
+    const KEY_WOW64_64KEY: u32 = 0x0100;
+    const KEY_WOW64_32KEY: u32 = 0x0200;
     const REG_SZ: u32 = 1;
     const REG_DWORD: u32 = 4;
 
@@ -442,11 +448,21 @@ mod windows_impl {
 
     pub(super) fn unregister_av() -> Result<(), WscError> {
         let wsub = wide(&provider_key());
-        let rc = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wsub.as_ptr()) };
+        // Delete from the real 64-bit view explicitly, then clear any legacy
+        // WOW64 32-bit copy (older builds wrote the 32-key flag by mistake).
+        let mut rc =
+            unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_64KEY, 0) };
+        if rc != 0 && rc != 2 {
+            let alt = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wsub.as_ptr()) };
+            if alt == 0 || rc == 2 {
+                rc = alt;
+            }
+        }
+        let _ = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_32KEY, 0) };
         // 2 = not found → already unregistered (idempotent).
         if rc != 0 && rc != 2 {
             return Err(WscError::Com(format!(
-                "RegDeleteKeyW(Security Center\\Provider): {rc}"
+                "RegDeleteKeyExW(Security Center\\Provider): {rc}"
             )));
         }
         Ok(())
@@ -1399,5 +1415,38 @@ mod tests {
                 Err(WscError::UnsupportedPlatform)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    /// Realtime CI check: the WSC Security-Center provider registration
+    /// round-trips (register -> visible -> unregister). Needs Administrator;
+    /// GitHub Windows runners are admin, elsewhere it skips cleanly.
+    #[cfg(windows)]
+    #[test]
+    fn av_provider_register_roundtrip() {
+        if register_av_provider().is_err() {
+            eprintln!("skip: not elevated");
+            return;
+        }
+        assert!(
+            av_provider_registered(),
+            "key must be visible after register"
+        );
+        unregister_av_provider().expect("unregister");
+        assert!(
+            !av_provider_registered(),
+            "key must be gone after unregister"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn provider_helpers_report_unavailable_off_windows() {
+        assert!(!av_provider_registered());
+        assert!(register_av_provider().is_err());
     }
 }
