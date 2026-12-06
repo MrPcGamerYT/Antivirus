@@ -1594,7 +1594,10 @@ mod win {
                 "No Chromium browser found — install Microsoft Edge, Chrome, or Brave",
                 COL_RED,
             ),
-            "no-runtime" => ("WebView2 runtime not found — install a Chromium browser", COL_RED),
+            "no-runtime" => (
+                "WebView2 runtime not found — install a Chromium browser",
+                COL_RED,
+            ),
             _ => ("Z-Ray UI failed to start", COL_RED),
         };
         let mut sr = Rect {
