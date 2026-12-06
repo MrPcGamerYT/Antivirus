@@ -2,6 +2,33 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.4.0 — Windows Security Sync + Stuck-Scan Fixes
+
+### Scan engine — never stuck
+- **Non-regular files rejected before open**: directories, FIFOs, sockets
+  and devices are skipped up front — opening a FIFO blocked forever (the
+  classic "scan stuck").
+- **Giant files scan a bounded head sample**: files >512 MB scan a 32 MB
+  head window — multi-GB files return a verdict immediately instead of
+  grinding for minutes with no feedback.
+- **Folder paths run as a live job**: typing a folder in the dashboard
+  starts the same pipeline as 🌐 All Scan (progress bar, findings, cancel)
+  instead of blocking the HTTP request until the whole tree finishes.
+- **Dropped files scan server-side in the Electron shell**: the shell
+  preload passes the real path to the API — no gigabyte uploads into the
+  renderer; >64 MB drops outside the shell get a clear "type the path"
+  message instead of a spinner that never ends.
+
+### Windows Security Center — realtime-protection sync (Malwarebytes-style)
+- Z-Ray registers **`HKLM\SOFTWARE\Microsoft\Security Center\Provider\Av_{GUID}`**
+  with `displayName` **Z-Ray Antivirus**, product paths and
+  `productState = 266240` (enabled + up-to-date) — the exact registry API
+  third-party AVs use to appear in Windows Security with a live state
+  (the WMI `AntiVirusProduct` class is read-only for vendors).
+- Registered by **Z-Ray Setup** (admin), **`zray install`**, and
+  best-effort at dashboard start; removed on uninstall.
+- The coexistence summary now reports whether the provider entry is live.
+
 ## v1.3.0 — Bundled Electron UI Shell (Electron-Only UI)
 
 ### Phase 5 v5 — Electron is THE UI engine (user decision)

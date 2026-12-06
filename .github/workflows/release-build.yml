@@ -116,7 +116,7 @@ jobs:
           mkdir -p "$stage"
           cp -r node_modules/electron/dist/. "$stage/"
           # Z-Ray shell app files live beside electron.exe (package.json main)
-          cp package.json main.js "$stage/"
+          cp package.json main.js preload.js "$stage/"
           cp -r assets "$stage/"
           # Proper Z-Ray identity on the shell executable.
           # (rcedit ships as a LIBRARY — no bin — so call its API, not npx.)

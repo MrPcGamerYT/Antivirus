@@ -170,6 +170,17 @@ fn windows_post_install(dir: &Path, installed_exe: &Path) -> Result<(), String> 
     ]);
     println!("✓ auto-start : Z-Pulse tray shield (HKCU Run\\ZRayPulse)");
 
+    // --- Windows Security Center provider (Malwarebytes-style) -----------
+    match zray_realtime::wsc::register_av_provider() {
+        Ok(()) => println!(
+            "✓ WSC         : registered as \"{}\" in Windows Security",
+            zray_realtime::wsc::AV_DISPLAY_NAME
+        ),
+        Err(e) => println!(
+            "  note        : Windows Security registration skipped ({e}) — run Setup as Administrator"
+        ),
+    }
+
     // --- Start Menu shortcut (robust .bat launcher — no COM needed) -------
     let start_menu = std::env::var("APPDATA")
         .map(|r| {
@@ -322,6 +333,9 @@ pub fn uninstall() -> Result<(), String> {
 
     #[cfg(windows)]
     {
+        // --- Windows Security Center provider entry ------------------------
+        let _ = zray_realtime::wsc::unregister_av_provider();
+
         // --- Remove context menus (files, folders, archives) --------------
         let _ = reg(&["DELETE", r"HKCU\Software\Classes\*\shell\ZRay", "/f"]);
         let _ = reg(&[

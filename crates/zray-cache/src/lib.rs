@@ -79,6 +79,17 @@ impl CacheKey {
 
 /// Blake3 over the first [`PARTIAL_HEAD`] and last [`PARTIAL_TAIL`] bytes.
 pub fn partial_hash_file(path: &Path) -> Result<String> {
+    // Refuse non-regular files BEFORE opening: opening a FIFO blocks forever.
+    let meta = std::fs::metadata(path).map_err(|e| CacheError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    if !meta.is_file() {
+        return Err(CacheError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::InvalidInput),
+        });
+    }
     let mut file = File::open(path).map_err(|e| CacheError::Io {
         path: path.to_path_buf(),
         source: e,
