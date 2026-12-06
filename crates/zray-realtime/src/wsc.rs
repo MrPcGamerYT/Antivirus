@@ -1402,7 +1402,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod provider_tests {
     use super::*;
@@ -1417,9 +1416,15 @@ mod provider_tests {
             eprintln!("skip: not elevated");
             return;
         }
-        assert!(av_provider_registered(), "key must be visible after register");
+        assert!(
+            av_provider_registered(),
+            "key must be visible after register"
+        );
         unregister_av_provider().expect("unregister");
-        assert!(!av_provider_registered(), "key must be gone after unregister");
+        assert!(
+            !av_provider_registered(),
+            "key must be gone after unregister"
+        );
     }
 
     #[cfg(not(windows))]

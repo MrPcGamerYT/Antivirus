@@ -472,9 +472,7 @@ impl ScanJob {
         // must reach `finish()` so `running` never sticks (a stuck job = the
         // dashboard freeze the user saw mid-scan).
         let this = Arc::clone(self);
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            this.run_smart_inner()
-        }));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run_smart_inner()));
         if let Err(e) = res {
             let msg = panic_message(&e);
             if self.lock().running {
@@ -618,9 +616,8 @@ impl ScanJob {
                 if self.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scan_one(self, f)
-                }));
+                let _ =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan_one(self, f)));
                 drop_files += 1;
                 let mut g = self.lock();
                 g.percent = 60.0 + 40.0 * (i as f64 + 1.0) / total;
@@ -676,9 +673,8 @@ impl ScanJob {
     fn run_all(self: &Arc<Self>, root: PathBuf) {
         // Crash-proof wrapper (see run_smart): always finish, never wedge.
         let this = Arc::clone(self);
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            this.run_all_inner(root)
-        }));
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run_all_inner(root)));
         if let Err(e) = res {
             let msg = panic_message(&e);
             if self.lock().running {

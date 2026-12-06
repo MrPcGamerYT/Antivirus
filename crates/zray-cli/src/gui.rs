@@ -1746,7 +1746,6 @@ refresh();setInterval(refresh,15000);loadVault();
 </body>
 </html>"##;
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1809,7 +1808,10 @@ mod tests {
         let prog = send(addr, "GET /api/scan/progress HTTP/1.1\r\nHost: t\r\n", "");
         assert!(prog.contains("\"id\""), "progress while running: {prog}");
         let status = send(addr, "GET /api/status HTTP/1.1\r\nHost: t\r\n", "");
-        assert!(status.contains("\"version\""), "status while running: {status}");
+        assert!(
+            status.contains("\"version\""),
+            "status while running: {status}"
+        );
 
         // 3. cancel drains the job so nothing stays "running"
         let _ = send(addr, "POST /api/scan/cancel HTTP/1.1\r\nHost: t\r\n", "");
