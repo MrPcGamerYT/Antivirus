@@ -41,11 +41,8 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     println!("Z-Ray dashboard → {url}");
     println!("  drag & drop files, scan paths, manage the vault");
     native_chromium::set_port(port);
-    // Native Chromium notification mini-window (Windows); elsewhere cards
-    // render on the console and /notify-popup previews them.
-    zray_realtime::custom_notify::set_native_spawner(|| {
-        native_chromium::spawn_notification_window()
-    });
+    // Notification cards render in-process on Windows (GDI Cyber-HUD in
+    // zray-realtime) — Phase 5: no external browser mini-windows.
     if open_browser {
         native_chromium::launch_main_window(port);
     }
@@ -108,17 +105,24 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Open the dashboard URL. Phase 5: Windows never spawns an external
+/// browser (the native WebView2 window owns the UI) — print the URL for
+/// CLI flows instead; other platforms use the OS default opener.
 pub(crate) fn open_browser_url(url: &str) {
-    open_default_browser_inner(url)
+    #[cfg(target_os = "windows")]
+    println!("Z-Ray dashboard → {url}");
+    #[cfg(not(target_os = "windows"))]
+    open_default_browser_inner(url);
 }
 
+#[cfg(target_os = "windows")]
 pub(crate) fn open_default_browser_inner(url: &str) {
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/c", "start", ""]);
-        c
-    };
+    // Zero external browsers: the in-process native window is the UI.
+    println!("Z-Ray dashboard → {url}");
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn open_default_browser_inner(url: &str) {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = std::process::Command::new("open");

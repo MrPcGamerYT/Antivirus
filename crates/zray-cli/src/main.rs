@@ -939,6 +939,34 @@ fn default_tray_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Double-click entry (`zray.exe` with no arguments): hide the console,
+/// start the Z-Pulse animated tray + shield on a side thread, then serve
+/// the dashboard and open the native embedded-WebView2 main window. Fully
+/// standalone — no external browser is ever launched (Phase 5).
+#[cfg(windows)]
+fn desktop_launch() -> i32 {
+    native_chromium::hide_console_window();
+    if let Err(e) = std::thread::Builder::new()
+        .name("zray-tray".into())
+        .spawn(|| {
+            let _ = cmd_tray(Vec::new());
+        })
+    {
+        eprintln!("zray tray thread: {e}");
+    }
+    match gui::run(7878, true) {
+        Ok(()) => 0,
+        Err(e) => {
+            // Another instance already serving? Focus its native window.
+            if native_chromium::focus_existing_main_window() {
+                return 0;
+            }
+            native_chromium::show_desktop_error(&format!("Z-Ray failed to start:\n{e:#}"));
+            3
+        }
+    }
+}
+
 /// `zray tray` — Z-Pulse animated tray icon + shield in one process.
 fn cmd_tray(paths: Vec<PathBuf>) -> i32 {
     let c = Colors::detect();
@@ -1375,6 +1403,15 @@ fn cmd_update(check_flag: bool, apply_flag: bool, reload_rules_flag: bool) -> i3
 
 fn main() {
     updater::bootstrap_rules();
+    // Phase 5 desktop entry: double-clicking `zray.exe` (no arguments)
+    // hides the console, starts the Z-Pulse tray + shield, and opens the
+    // native embedded-WebView2 main window — never an external browser.
+    #[cfg(windows)]
+    {
+        if std::env::args_os().len() <= 1 {
+            std::process::exit(desktop_launch());
+        }
+    }
     let cli = Cli::parse();
     let code = match cli.command {
         Commands::Scan {

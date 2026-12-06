@@ -51,13 +51,21 @@ cargo build --release
 
 Exit codes: `0` safe (incl. notices) · `1` detection found · `2` usage (clap) · `3` runtime error.
 
-## Phase 4 + 5 — Native Chromium Desktop & Windows Security Sync (v0.4.0)
+## Phase 4 + 5 — Standalone Native Desktop & Windows Security Sync (v1.0.0)
 
-### 🪟 Native Chromium windows (zero WebView2)
-Cyber-HUD and threat cards render in **custom Win32 windows** drawn by Z-Ray
-itself (DWM rounded corners, taskbar-flashing, hover-highlighted action
-buttons) — no WebView2, no Electron, no browser dependency. `zray shield`
-shows the same cards over a console fallback on every other platform.
+### 🪟 Standalone embedded WebView2 desktop — zero external browsers (v1.0.0)
+`zray.exe` is a **100% standalone desktop app**: the frameless 1200x780
+`ZRayNativeWindow` hosts the dashboard in an **in-process WebView2
+controller** loaded straight from the machine's `EmbeddedBrowserWebView.dll`
+(EdgeUpdate registry + `EdgeWebView\Application\*` discovery, raw COM — no
+SDK, no WebView2Loader.dll, no `msedge/chrome --app` spawning). While it
+initializes — or when the runtime is absent (Server Core) — a
+double-buffered GDI dark canvas (Segoe UI, `[Retry WebView2]` /
+`[Copy Dashboard URL]` buttons) keeps the window alive. Double-click
+`zray.exe` with no arguments: console hidden, Z-Pulse tray + shield up,
+native window open. Cyber-HUD cards stay native GDI (**430x245**, hover-
+pause countdown, hit-tested buttons) — no Electron, no browser dependency;
+`zray shield` shows the same cards over a console fallback elsewhere.
 
 ### 🗄️ Installer & Registry Sentry with a full explanation matrix
 Every installer/optimizer/registry write is classified live, auto-reverted
