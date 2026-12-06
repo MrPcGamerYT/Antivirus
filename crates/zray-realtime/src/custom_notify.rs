@@ -1596,12 +1596,7 @@ mod tests {
         let labels: Vec<&str> = spec.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "Allow & Trust",
-                "Undo Changes",
-                "Quarantine",
-                "Inspect"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
         // Threat cards wire Allow → whitelist, Undo → registry revert.
         assert_eq!(spec.buttons[0].action, CardAction::AllowWhitelist);
@@ -1622,12 +1617,7 @@ mod tests {
         let labels: Vec<&str> = unlic.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "Allow & Trust",
-                "Undo Changes",
-                "Quarantine",
-                "Inspect"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
 
         let opt = CardSpec::for_verdict(
@@ -1641,12 +1631,7 @@ mod tests {
         let labels: Vec<&str> = opt.buttons.iter().map(|b| b.label).collect();
         assert_eq!(
             labels,
-            vec![
-                "Allow & Trust",
-                "Undo Changes",
-                "Quarantine",
-                "Inspect"
-            ]
+            vec!["Allow & Trust", "Undo Changes", "Quarantine", "Inspect"]
         );
         // Optimizer Allow → trust-in-place (keeps the tweak).
         assert_eq!(opt.buttons[0].action, CardAction::TrustOptimizer);

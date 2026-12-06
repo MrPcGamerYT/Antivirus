@@ -1018,7 +1018,9 @@ mod tests {
         assert_eq!(labels[0], "Open Z-Ray Dashboard");
         assert_eq!(labels[1], "Quick Scan (Processes)");
         assert_eq!(labels[2], "Scan File or Archive...");
-        assert!(labels.iter().any(|l| l.contains("Pause Shield (15 minutes)")));
+        assert!(labels
+            .iter()
+            .any(|l| l.contains("Pause Shield (15 minutes)")));
         assert!(labels.iter().any(|l| l.contains("Pause Shield (1 hour)")));
         assert!(labels.iter().any(|l| l.contains("Resume Shield")));
         assert!(
