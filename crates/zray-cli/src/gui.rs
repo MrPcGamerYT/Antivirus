@@ -115,12 +115,8 @@ pub(crate) fn open_browser_url(url: &str) {
     open_default_browser_inner(url);
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn open_default_browser_inner(url: &str) {
-    // Zero external browsers: the in-process native window is the UI.
-    println!("Z-Ray dashboard → {url}");
-}
-
+/// Non-Windows only: on Windows the in-process native window is the UI and
+/// `open_browser_url` prints the URL — external browsers are never spawned.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn open_default_browser_inner(url: &str) {
     #[cfg(target_os = "macos")]
