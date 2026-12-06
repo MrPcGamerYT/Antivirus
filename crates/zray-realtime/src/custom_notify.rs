@@ -343,8 +343,8 @@ pub struct Rect {
     pub h: i32,
 }
 
-pub const CARD_W: i32 = 440;
-pub const CARD_H: i32 = 210;
+pub const CARD_W: i32 = 430;
+pub const CARD_H: i32 = 245;
 const CARD_MARGIN: i32 = 16;
 const CARD_GAP: i32 = 10;
 pub const MAX_STACK: usize = 3;
@@ -483,9 +483,9 @@ pub fn push_action(action: CardAction, context: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Native popup spawner — `zray gui` registers a callback that hosts the card
-// in a native Chromium mini-window; without it (shield-only runs) Windows
-// falls back to the GDI Cyber-HUD window.
+// Native popup spawner — optional callback a host can register to render the
+// card in its own native window. Without it (default; shield-only runs) the
+// in-process GDI Cyber-HUD window is used on Windows.
 // ---------------------------------------------------------------------------
 
 type NativeSpawner = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
@@ -504,9 +504,9 @@ where
     *slot = Some(Box::new(f));
 }
 
-/// Display a card: publish it for `/notify-popup`, spawn the native Chromium
-/// mini-window when a spawner is registered (Windows `zray gui`), otherwise
-/// the GDI Cyber-HUD window; console renderer everywhere for logs/tests.
+/// Display a card: publish it for `/notify-popup`, hand it to a registered
+/// native spawner when present, otherwise draw the in-process GDI Cyber-HUD
+/// window; console renderer everywhere for logs/tests.
 pub fn show(spec: CardSpec) -> Result<(), NotifyError> {
     set_last_card(&spec);
     #[cfg(windows)]
@@ -528,6 +528,19 @@ pub fn show(spec: CardSpec) -> Result<(), NotifyError> {
         println!("{}", render_console(&spec, &anim));
         Ok(())
     }
+}
+
+/// Close every open Cyber-HUD card window (`POST /api/notify/close`).
+/// Returns true when at least one card was open.
+#[cfg(windows)]
+pub fn close_cards() -> bool {
+    win::close_all()
+}
+
+/// Non-Windows: cards only render on the console — nothing to close.
+#[cfg(not(windows))]
+pub fn close_cards() -> bool {
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -764,6 +777,47 @@ mod win {
         fn GetModuleHandleW(name: *const u16) -> isize;
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfoH {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels: i32,
+        bi_y_pels: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateDIBSection(
+            hdc: isize,
+            bmi: *const BitmapInfoH,
+            usage: u32,
+            bits: *mut *mut c_void,
+            section: isize,
+            offset: u32,
+        ) -> isize;
+        fn CreateCompatibleDC(hdc: isize) -> isize;
+        fn BitBlt(
+            dst: isize,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            src: isize,
+            sx: i32,
+            sy: i32,
+            rop: u32,
+        ) -> i32;
+        fn DeleteDC(hdc: isize) -> i32;
+    }
+
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const c_void, size: u32) -> i32;
@@ -895,7 +949,28 @@ mod win {
                 WM_PAINT => {
                     let mut ps: PaintStruct = std::mem::zeroed();
                     let hdc = BeginPaint(hwnd, &mut ps);
-                    paint_card(hwnd, hdc);
+                    // Double-buffered: draw the card into a DIB, blit once.
+                    let bi = BitmapInfoH {
+                        bi_size: 40,
+                        bi_width: CARD_W,
+                        bi_height: -CARD_H,
+                        bi_planes: 1,
+                        bi_bit_count: 32,
+                        ..Default::default()
+                    };
+                    let mut bits: *mut c_void = std::ptr::null_mut();
+                    let dib = CreateDIBSection(hdc, &bi, 0, &mut bits, 0, 0);
+                    if dib != 0 && !bits.is_null() {
+                        let mem = CreateCompatibleDC(hdc);
+                        let old = SelectObject(mem, dib);
+                        paint_card(hwnd, mem);
+                        BitBlt(hdc, 0, 0, CARD_W, CARD_H, mem, 0, 0, 0x00CC_0020);
+                        SelectObject(mem, old);
+                        DeleteDC(mem);
+                        DeleteObject(dib);
+                    } else {
+                        paint_card(hwnd, hdc);
+                    }
                     EndPaint(hwnd, &ps);
                     0
                 }
@@ -1012,6 +1087,23 @@ mod win {
         // Detach: the thread exits when the card dismisses itself.
         drop(handle);
         Ok(())
+    }
+
+    /// Ask every open card to close; returns true if any were open.
+    pub fn close_all() -> bool {
+        let handles: Vec<isize> = {
+            let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+            guard.iter().map(|(h, _)| *h).collect()
+        };
+        if handles.is_empty() {
+            return false;
+        }
+        for h in handles {
+            unsafe {
+                PostMessageW(h, 0x0010 /*WM_CLOSE*/, 0, 0);
+            }
+        }
+        true
     }
 
     fn card_thread(spec: CardSpec) {

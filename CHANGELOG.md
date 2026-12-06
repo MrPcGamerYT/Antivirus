@@ -2,6 +2,43 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.0.0 — Standalone Embedded WebView2 Desktop (Zero External Browsers)
+
+### Phase 5 v2 — in-process WebView2 host
+- **100% standalone desktop UI** — `zray.exe` no longer spawns
+  `msedge/chrome/brave --app` windows. The main window is a frameless Win32
+  `"ZRayNativeWindow"` (1200x780) hosting the dashboard in an **embedded
+  WebView2 controller** loaded in-process from the machine's
+  `EmbeddedBrowserWebView.dll` (EdgeUpdate `Clients\{F3017226-…}` registry +
+  `Microsoft\EdgeWebView\Application\*\EBWebViewd\` discovery; raw COM
+  `CreateWebViewEnvironmentWithOptionsInternal` → `CreateCoreWebView2Controller`
+  → `Navigate`, `put_Bounds` on `WM_SIZE`).
+- **GDI fallback canvas** — while WebView2 initializes (or when the runtime
+  is absent, e.g. Server Core) a double-buffered `CreateDIBSection` dark
+  canvas with Segoe UI renders live status and clickable
+  `[Retry WebView2]` / `[Copy Dashboard URL]` buttons — the window ALWAYS
+  opens and NEVER launches an external browser.
+- **Custom frameless titlebar** — GDI `─ □ ✕` buttons, `WM_NCHITTEST` →
+  `HTCAPTION` drag + edge resize, DWM dark mode,
+  `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`, `WM_SETICON`
+  (`assets/zray.ico`).
+- **Double-click entry** — `zray.exe` with no arguments hides the console
+  (`GetConsoleWindow` + `SW_HIDE`), starts the Z-Pulse animated tray +
+  shield, and opens the native window + dashboard; a second double-click
+  focuses the running window.
+- **Cyber-HUD popup** — native borderless card at spec size **430x245**
+  (`WS_POPUP`, `WS_EX_TOPMOST|TOOLWINDOW|NOACTIVATE`, above the taskbar via
+  `SPI_GETWORKAREA`), now **GDI double-buffered** with hover-pause countdown
+  and hit-tested buttons; `POST /api/notify/close` closes open cards.
+- **Zero external browsers on Windows** — dashboard/scan links print the
+  URL instead of `cmd /c start`.
+
+### Verified
+- Windows Security Sync (WSC) section from v0.4.0 unchanged: status/mode/
+  exclude APIs, 🛡️ panel, Allow/Trust → `Add-MpPreference -ExclusionPath`.
+- `RUSTFLAGS="-D warnings"` clean · **134 tests** green · Linux/macOS/
+  Windows CI green.
+
 ## v0.4.0 — Native Chromium Desktop + Windows Security Sync
 
 ### Phase 4 — Native Chromium windows & registry matrix

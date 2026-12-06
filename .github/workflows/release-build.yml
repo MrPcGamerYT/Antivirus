@@ -240,8 +240,9 @@ jobs:
 
           Zero Lag. Zero False Positives. 100% Explainable X-Ray Security.
 
-          Phase 4 + 5: Native Chromium desktop windows, Registry Sentry matrix,
-          and the Windows Security Sync bridge (Defender coexistence + exclusion sync).
+          Phase 4 + 5: Registry Sentry matrix and the Windows Security Sync
+          bridge (Defender coexistence + exclusion sync). v1.0.0: 100%
+          standalone embedded WebView2 desktop — zero external browsers.
 
           Assets: ZRay-Setup-x86_64.exe (installer v${VER} — custom icon, Explorer
           context menu, Native Chromium UI, Z-Pulse tray shield),

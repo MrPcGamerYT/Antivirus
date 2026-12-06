@@ -1,44 +1,37 @@
-//! Native Chromium window manager — hosts Z-Ray's UI in standalone
-//! `--app` mode windows (Microsoft Edge / Google Chrome / Brave) with
-//! Win32 HWND hooks on Windows.
+//! Standalone native desktop host — a true in-process Win32 window with an
+//! embedded WebView2 controller (Microsoft Edge runtime loaded from
+//! `EmbeddedBrowserWebView.dll`). No external browser is ever spawned.
 //!
-//! * **Main window** (`zray gui`): `--app=http://127.0.0.1:7878
-//!   --window-size=1200,780 --new-window` on an isolated profile
-//!   (`%LOCALAPPDATA%\ZRay\ChromiumProfile`) — no tabs, no URL bar, no
-//!   bookmarks bar. The HWND gets `DWMWA_USE_IMMERSIVE_DARK_MODE` and the
-//!   `assets/zray.ico` icon via `WM_SETICON`.
-//! * **Notification mini-window**: `--app=…/notify-popup?id=…` at
-//!   `430x245`, bottom-right above the taskbar (`SPI_GETWORKAREA`),
-//!   borderless topmost `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` overlay that
-//!   never steals focus from fullscreen games.
-//! * **Linux / CI**: clean server-only fallback — every route keeps
-//!   working; the browser preview opens normally.
-//!
-//! The binary stays ~2 MB: no embedded browser DLLs, just `Command` spawns
-//! of the Chromium already installed on the machine.
+//! * **Main window** (`zray gui` / double-click `zray.exe`): frameless
+//!   `"ZRayNativeWindow"` (1200x780) with a GDI titlebar (`─ □ ✕` hit-test
+//!   zones), DWM dark mode + `DWMWA_WINDOW_CORNER_PREFERENCE` rounding, and
+//!   the dashboard hosted in-process via raw COM
+//!   (`CreateWebViewEnvironmentWithOptionsInternal` →
+//!   `CreateCoreWebView2Controller` → `Navigate`, `put_Bounds` on `WM_SIZE`).
+//!   While WebView2 initializes — or when the runtime is absent (Server
+//!   Core) — a double-buffered GDI dark canvas shows live status with
+//!   clickable `[Retry WebView2]` / `[Copy Dashboard URL]` buttons. The
+//!   window ALWAYS opens and NEVER falls back to `msedge/chrome --app`.
+//! * **Notifications**: the borderless Cyber-HUD card (GDI, hover-pause
+//!   countdown, hit-tested buttons) lives in `zray-realtime::custom_notify`;
+//!   this module keeps the HTML preview served at `/notify-popup`.
+//! * **Linux / CI**: clean server-only stub — every route keeps working.
 
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU16, Ordering};
-#[cfg(windows)]
-use std::sync::{Mutex, OnceLock};
 
 /// Main native window size (spec).
+#[cfg(windows)]
 pub const MAIN_W: i32 = 1200;
 /// Main native window size (spec).
+#[cfg(windows)]
 pub const MAIN_H: i32 = 780;
-/// Notification mini-window size (spec).
-pub const POPUP_W: i32 = 430;
-/// Notification mini-window size (spec).
-pub const POPUP_H: i32 = 245;
 
-/// `document.title` of the main dashboard page — HWND lookup token.
+/// Title of the main native desktop window (also the focus-lookup token).
 #[cfg(windows)]
 pub const MAIN_WINDOW_TITLE: &str = "Z-Ray — Z-Pulse Command Center";
-/// `document.title` of `/notify-popup` — HWND lookup token.
-#[cfg(windows)]
-pub const NOTIFY_WINDOW_TITLE: &str = "Z-Ray Notification";
 
-/// Embedded app icon (served to WM_SETICON via a materialized file).
+/// Embedded app icon (materialized for `WM_SETICON` + the GDI canvas).
 #[cfg(windows)]
 const ICON_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -56,94 +49,58 @@ pub fn set_port(port: u16) {
 }
 
 /// Dashboard port registered by `zray gui` (0 = not running here).
+#[cfg(windows)]
 pub fn port() -> u16 {
     port_cell().load(Ordering::Relaxed)
 }
 
-#[cfg(windows)]
-fn hwnd_slot(main: bool) -> &'static Mutex<Option<isize>> {
-    static MAIN: OnceLock<Mutex<Option<isize>>> = OnceLock::new();
-    static POPUP: OnceLock<Mutex<Option<isize>>> = OnceLock::new();
-    if main {
-        MAIN.get_or_init(|| Mutex::new(None))
-    } else {
-        POPUP.get_or_init(|| Mutex::new(None))
-    }
-}
-
-/// Launch the main Z-Ray native desktop window (Windows) or open the
-/// default browser (Linux / fallback). Returns the dashboard URL.
+/// Open the main native desktop window hosting `http://127.0.0.1:{port}/`
+/// in-process (embedded WebView2). Never spawns an external browser; on
+/// non-Windows this is a headless no-op that returns the dashboard URL.
 pub fn launch_main_window(port: u16) -> String {
-    set_port(port);
     let url = format!("http://127.0.0.1:{port}/");
     #[cfg(windows)]
-    {
-        if win::launch_app(&url, MAIN_W, MAIN_H, true) {
-            return url;
-        }
-    }
+    win::spawn_main_window(port);
     #[cfg(not(windows))]
-    {
-        println!("  window    : {MAIN_W}x{MAIN_H} (native Chromium app window on Windows)");
-    }
-    crate::gui::open_default_browser_inner(&url);
+    println!("[zray] headless host: dashboard at {url}");
     url
 }
 
-/// Spawn (or reuse) the native Chromium notification mini-window for the
-/// latest card. Registered as the `zray-realtime` native spawner by
-/// `zray gui`; returns `Err` so callers fall back to the GDI Cyber-HUD.
-pub fn spawn_notification_window() -> Result<(), String> {
-    let port = port();
-    if port == 0 {
-        return Err("dashboard port not registered".to_string());
-    }
-    #[cfg(windows)]
-    {
-        // A live popup polls `/api/notify/last` — just publish the card.
-        if let Some(hwnd) = *hwnd_slot(false).lock().unwrap_or_else(|e| e.into_inner()) {
-            if unsafe { win::is_window(hwnd) } {
-                return Ok(());
-            }
-        }
-        let id = zray_realtime::custom_notify::last_card()
-            .map(|(seq, _)| seq)
-            .unwrap_or(0);
-        let url = format!("http://127.0.0.1:{port}/notify-popup?id={id}");
-        if win::launch_app(&url, POPUP_W, POPUP_H, false) {
-            return Ok(());
-        }
-        return Err("no Chromium runtime found for the notification window".to_string());
-    }
-    #[cfg(not(windows))]
-    {
-        Err(format!(
-            "native {POPUP_W}x{POPUP_H} popup requires Windows — open /notify-popup as a preview"
-        ))
-    }
-}
-
-/// Close the native notification mini-window (idempotent).
+/// Close the native notification card (the GDI Cyber-HUD window in
+/// `zray-realtime`). Reports whether a card was actually open.
 pub fn close_notification() -> Value {
     #[cfg(windows)]
     {
-        let slot = hwnd_slot(false);
-        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hwnd) = guard.take() {
-            if unsafe { win::is_window(hwnd) } {
-                unsafe { win::post_wm_close(hwnd) };
-                return json!({ "ok": true, "closed": true });
-            }
-        }
-        return json!({ "ok": true, "closed": false });
+        json!({ "closed": zray_realtime::custom_notify::close_cards() })
     }
     #[cfg(not(windows))]
     {
-        json!({ "ok": true, "closed": false })
+        json!({ "closed": false })
     }
 }
 
-/// JSON for `/api/notify/last` — the card the popup / mirror should render.
+/// Hide the console window (double-click `zray.exe` entry point).
+#[cfg(windows)]
+pub fn hide_console_window() {
+    win::hide_console();
+}
+
+/// Focus an already-running main window (second double-click).
+#[cfg(windows)]
+pub fn focus_existing_main_window() -> bool {
+    win::focus_existing()
+}
+
+/// Modal error box for desktop-entry failures (console is hidden).
+#[cfg(windows)]
+pub fn show_desktop_error(msg: &str) {
+    win::error_box(msg);
+}
+
+// ---------------------------------------------------------------------------
+// Notification JSON + HTML preview (HTTP fallback renderer)
+// ---------------------------------------------------------------------------
+
 pub fn notify_last_json() -> Value {
     match zray_realtime::custom_notify::last_card() {
         None => json!({ "seq": 0 }),
@@ -175,19 +132,20 @@ pub fn notify_last_json() -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// Windows implementation
+// Windows implementation — frameless Win32 window + in-process WebView2
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
 mod win {
-    use super::{MAIN_WINDOW_TITLE, NOTIFY_WINDOW_TITLE};
-    use std::cell::RefCell;
+    use super::{ICON_BYTES, MAIN_H, MAIN_W, MAIN_WINDOW_TITLE};
     use std::ffi::c_void;
-    use std::path::PathBuf;
-    use std::process::Command;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    // ------------------------------ structs ------------------------------
 
     #[repr(C)]
-    #[derive(Default)]
+    #[derive(Default, Clone, Copy)]
     struct Rect {
         left: i32,
         top: i32,
@@ -195,263 +153,388 @@ mod win {
         bottom: i32,
     }
 
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct WndClassExW {
+        cb_size: u32,
+        style: u32,
+        wnd_proc: usize,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: isize,
+    }
+
+    #[repr(C)]
+    struct PaintStruct {
+        hdc: isize,
+        f_erase: i32,
+        rc_paint: Rect,
+        f_restore: i32,
+        f_inc_update: i32,
+        rgb_reserved: [u8; 32],
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+    }
+
+    #[repr(C)]
+    struct MinMaxInfo {
+        pt_reserved: Point,
+        pt_max_size: Point,
+        pt_max_position: Point,
+        pt_min_track_size: Point,
+        pt_max_track_size: Point,
+    }
+
+    #[repr(C)]
+    struct TrackMouseEv {
+        cb_size: u32,
+        dw_flags: u32,
+        hwnd_track: isize,
+        dw_hover_time: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels: i32,
+        bi_y_pels: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+
+    // -------------------------------- FFI --------------------------------
+
     #[link(name = "user32")]
     extern "system" {
-        fn EnumWindows(
-            lpenumfunc: Option<extern "system" fn(isize, isize) -> i32>,
-            lparam: isize,
-        ) -> i32;
-        fn GetWindowLongPtrW(hwnd: isize, nIndex: i32) -> isize;
-        fn GetWindowTextW(hwnd: isize, lpstring: *mut u16, nmaxcount: i32) -> i32;
-        fn GetWindowTextLengthW(hwnd: isize) -> i32;
-        fn IsWindow(hwnd: isize) -> i32;
-        fn SetWindowLongPtrW(hwnd: isize, nIndex: i32, dwnewlong: isize) -> isize;
-        fn SetWindowPos(
-            hwnd: isize,
-            hwndinsertafter: isize,
+        fn RegisterClassExW(cls: *const WndClassExW) -> u16;
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            title: *const u16,
+            style: u32,
             x: i32,
             y: i32,
-            cx: i32,
-            cy: i32,
-            uflags: u32,
-        ) -> i32;
-        fn SendMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
-        fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
-        fn SystemParametersInfoW(
-            uiaction: u32,
-            uiparam: u32,
-            pvparam: *mut Rect,
-            fwinini: u32,
-        ) -> i32;
-        fn LoadImageW(
-            hinst: isize,
-            lpcwname: *const u16,
-            utype: u32,
-            cx: i32,
-            cy: i32,
-            fuload: u32,
+            w: i32,
+            h: i32,
+            parent: isize,
+            menu: isize,
+            inst: isize,
+            param: *mut c_void,
         ) -> isize;
-        fn GetSystemMetrics(nindex: i32) -> i32;
+        fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
+        fn DestroyWindow(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn UpdateWindow(hwnd: isize) -> i32;
+        fn PostQuitMessage(code: i32);
+        fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+        fn BeginPaint(hwnd: isize, ps: *mut PaintStruct) -> isize;
+        fn EndPaint(hwnd: isize, ps: *const PaintStruct) -> i32;
+        fn FillRect(hdc: isize, rc: *const Rect, brush: isize) -> i32;
+        fn DrawTextW(hdc: isize, text: *const u16, count: i32, rc: *mut Rect, fmt: u32) -> i32;
+        fn SetTextColor(hdc: isize, color: u32) -> u32;
+        fn SetBkMode(hdc: isize, mode: i32) -> i32;
+        fn InvalidateRect(hwnd: isize, rc: *const Rect, erase: i32) -> i32;
+        fn GetClientRect(hwnd: isize, rc: *mut Rect) -> i32;
+        fn LoadCursorW(inst: isize, name: *const u16) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, idx: i32, val: isize) -> isize;
+        fn GetWindowLongPtrW(hwnd: isize, idx: i32) -> isize;
+        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, ini: u32) -> i32;
+        fn GetSystemMetrics(idx: i32) -> i32;
+        fn SendMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
+        fn LoadImageW(
+            inst: isize,
+            name: *const u16,
+            typ: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> isize;
+        fn DrawIconEx(
+            hdc: isize,
+            x: i32,
+            y: i32,
+            icon: isize,
+            w: i32,
+            h: i32,
+            step: u32,
+            flip: isize,
+            flags: u32,
+        ) -> i32;
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn TrackMouseEvent(ev: *mut TrackMouseEv) -> i32;
+        fn OpenClipboard(owner: isize) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(fmt: u32, mem: isize) -> isize;
+        fn MessageBoxW(owner: isize, text: *const u16, cap: *const u16, typ: u32) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: isize) -> isize;
+        fn CreateDIBSection(
+            hdc: isize,
+            bmi: *const BitmapInfoHeader,
+            usage: u32,
+            bits: *mut *mut c_void,
+            section: isize,
+            offset: u32,
+        ) -> isize;
+        fn SelectObject(hdc: isize, obj: isize) -> isize;
+        fn BitBlt(
+            dst: isize,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            src: isize,
+            sx: i32,
+            sy: i32,
+            rop: u32,
+        ) -> i32;
+        fn DeleteDC(hdc: isize) -> i32;
+        fn DeleteObject(obj: isize) -> i32;
+        fn CreateSolidBrush(color: u32) -> isize;
+        fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+        fn RoundRect(hdc: isize, x1: i32, y1: i32, x2: i32, y2: i32, rw: i32, rh: i32) -> i32;
+        fn CreateFontW(
+            h: i32,
+            w: i32,
+            esc: i32,
+            orient: i32,
+            weight: i32,
+            italic: u32,
+            underline: u32,
+            strike: u32,
+            charset: u32,
+            out_prec: u32,
+            clip_prec: u32,
+            quality: u32,
+            pitch: u32,
+            face: *const u16,
+        ) -> isize;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> isize;
+        fn LoadLibraryW(path: *const u16) -> isize;
+        fn GetProcAddress(module: isize, name: *const u8) -> isize;
+        fn GetConsoleWindow() -> isize;
+        fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+        fn GlobalLock(mem: isize) -> *mut c_void;
+        fn GlobalUnlock(mem: isize) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+        fn CoUninitialize();
     }
 
     #[link(name = "dwmapi")]
     extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: isize,
-            dwattribute: u32,
-            pvattribute: *const c_void,
-            cbattribute: u32,
-        ) -> i32;
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const c_void, size: u32) -> i32;
     }
 
     #[link(name = "advapi32")]
     extern "system" {
         fn RegOpenKeyExW(
             hkey: usize,
-            lpsubkey: *const u16,
-            uloptions: u32,
-            regsam: u32,
-            phkresult: *mut usize,
+            subkey: *const u16,
+            opts: u32,
+            sam: u32,
+            out: *mut usize,
         ) -> i32;
         fn RegQueryValueExW(
             hkey: usize,
-            lpvaluename: *const u16,
-            lpreserved: *mut u32,
-            lptype: *mut u32,
-            lpdata: *mut u8,
-            lpcbdata: *mut u32,
+            name: *const u16,
+            reserved: *mut u32,
+            typ: *mut u32,
+            data: *mut u8,
+            len: *mut u32,
         ) -> i32;
         fn RegCloseKey(hkey: usize) -> i32;
     }
 
-    const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_CAPTION: isize = 0x00C0_0000;
-    const WS_SYSMENU: isize = 0x0008_0000;
-    const WS_THICKFRAME: isize = 0x0004_0000;
-    const WS_MINIMIZEBOX: isize = 0x0002_0000;
-    const WS_MAXIMIZEBOX: isize = 0x0001_0000;
-    const WS_POPUP: isize = 0x8000_0000;
-    const WS_VISIBLE: isize = 0x1000_0000;
-    const WS_EX_TOPMOST: isize = 0x0000_0008;
-    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
-    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
-    const WS_EX_APPWINDOW: isize = 0x0004_0000;
-    const HWND_TOPMOST: isize = -1;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
+    // ------------------------------- consts ------------------------------
+
+    const CLASS_NAME: &str = "ZRayNativeWindow";
+    const GWLP_USERDATA: i32 = -21;
+
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+    const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    const SW_MINIMIZE: i32 = 6;
+    const SW_RESTORE: i32 = 9;
+    const SW_MAXIMIZE: i32 = 3;
+
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_SIZE: u32 = 0x0005;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_SETICON: u32 = 0x007F;
-    const WM_CLOSE: u32 = 0x0010;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+
+    const HTCLIENT: isize = 1;
+    const HTCAPTION: isize = 2;
+    const HTLEFT: isize = 10;
+    const HTRIGHT: isize = 11;
+    const HTTOP: isize = 12;
+    const HTTOPLEFT: isize = 13;
+    const HTTOPRIGHT: isize = 14;
+    const HTBOTTOM: isize = 15;
+    const HTBOTTOMLEFT: isize = 16;
+    const HTBOTTOMRIGHT: isize = 17;
+
+    const SC_CLOSE: usize = 0xF060;
+    const SC_KEYMENU: usize = 0xF010;
+
     const SPI_GETWORKAREA: u32 = 0x0030;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+
     const IMAGE_ICON: u32 = 1;
     const LR_LOADFROMFILE: u32 = 0x0010;
     const LR_DEFAULTSIZE: u32 = 0x0040;
+    const LR_SHARED: u32 = 0x8000;
+    const DI_NORMAL: u32 = 0x0003;
+
     const KEY_READ: u32 = 0x20019;
-    const KEY_WOW64_64KEY: u32 = 0x200;
-    const SM_CXSCREEN: i32 = 0;
-    const SM_CYSCREEN: i32 = 1;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const KEY_WOW64_32KEY: u32 = 0x0200;
+    const REG_SZ: u32 = 1;
+
+    /// Custom titlebar height (webview bounds start below it).
+    const TB_H: i32 = 36;
+    /// Titlebar button width (`─` / `□` / `✕` zones).
+    const BTN_W: i32 = 46;
+
+    const TRANSPARENT: i32 = 1;
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const DIB_RGB_COLORS: u32 = 0;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const CF_TEXT: u32 = 1;
+    const MB_OK: u32 = 0x0000;
+    const MB_ICONERROR: u32 = 0x0010;
+    const TME_LEAVE: u32 = 0x0002;
+
+    const PS_SOLID: i32 = 0;
+
+    const DEFAULT_CHARSET: u32 = 1;
+    const OUT_DEFAULT_PRECIS: u32 = 0;
+    const CLIP_DEFAULT_PRECIS: u32 = 0;
+    const CLEARTYPE_QUALITY: u32 = 5;
+    const DEFAULT_PITCH: u32 = 0;
+    const FF_DONTCARE: u32 = 0;
+    const FW_SEMIBOLD: i32 = 600;
+
+    /// `DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX`
+    const DT_CENTER_C: u32 = 0x0001 | 0x0010 | 0x2000 | 0x8000 | 0x0800;
+    /// `DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX`
+    const DT_TITLE: u32 = 0x0010 | 0x2000 | 0x8000 | 0x0800;
+
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+
+    // ------------------------------- colors ------------------------------
+
+    const fn rgb(r: u8, g: u8, b: u8) -> u32 {
+        r as u32 | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
+    const COL_BG: u32 = rgb(10, 16, 32); // #0A1020
+    const COL_TITLEBAR: u32 = rgb(13, 21, 38); // #0D1526
+    const COL_LINE: u32 = rgb(30, 41, 59); // #1E293B
+    const COL_TEXT: u32 = rgb(226, 232, 240); // #E2E8F0
+    const COL_DIM: u32 = rgb(100, 116, 139); // #64748B
+    const COL_ACCENT: u32 = rgb(56, 189, 248); // #38BDF8
+    const COL_RED: u32 = rgb(239, 68, 68); // #EF4444
+    const COL_BTN: u32 = rgb(30, 41, 59); // #1E293B
+    const COL_BTN_HOVER: u32 = rgb(51, 65, 85); // #334155
+    const COL_CLOSE_HOVER: u32 = rgb(220, 38, 38); // #DC2626
+
+    // ------------------------------- helpers -----------------------------
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub(super) unsafe fn is_window(hwnd: isize) -> bool {
-        IsWindow(hwnd) != 0
+    fn client_size(hwnd: isize) -> (i32, i32) {
+        let mut rc = Rect::default();
+        unsafe {
+            GetClientRect(hwnd, &mut rc);
+        }
+        (rc.right, rc.bottom)
     }
 
-    pub(super) unsafe fn post_wm_close(hwnd: isize) {
-        let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
-    }
-
-    // ---- Chromium runtime discovery ---------------------------------------
-
-    fn env_dir(name: &str) -> Option<PathBuf> {
-        std::env::var_os(name).map(PathBuf::from)
-    }
-
-    /// Registry `App Paths` lookup (HKLM, default value = full path).
-    fn app_paths(exe: &str) -> Option<PathBuf> {
-        const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
-        let sub = wide(&format!(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
-        ));
-        let mut hkey: usize = 0;
-        let rc = unsafe {
-            RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                sub.as_ptr(),
-                0,
-                KEY_READ | KEY_WOW64_64KEY,
-                &mut hkey,
-            )
+    fn work_area() -> (i32, i32) {
+        let mut rc = Rect::default();
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut Rect as *mut c_void, 0)
         };
-        if rc != 0 {
-            return None;
-        }
-        let mut ty: u32 = 0;
-        let mut len: u32 = 0;
-        let empty = wide("");
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                empty.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                std::ptr::null_mut(),
-                &mut len,
-            )
-        };
-        if rc != 0 || len == 0 || len > 4096 || ty != 1 {
-            unsafe { RegCloseKey(hkey) };
-            return None;
-        }
-        let mut buf = vec![0u8; len as usize];
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                empty.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                buf.as_mut_ptr(),
-                &mut len,
-            )
-        };
-        unsafe { RegCloseKey(hkey) };
-        if rc != 0 {
-            return None;
-        }
-        buf.truncate(len as usize);
-        let units: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        let s = String::from_utf16_lossy(&units);
-        let s = s.trim_end_matches('\0').to_string();
-        if s.is_empty() {
-            None
+        if ok == 0 {
+            (unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe {
+                GetSystemMetrics(SM_CYSCREEN)
+            })
         } else {
-            Some(PathBuf::from(s))
+            (rc.right - rc.left, rc.bottom - rc.top)
         }
     }
 
-    /// First installed Chromium runtime: Edge → Chrome → Brave (file paths,
-    /// then App Paths), per the Phase 4 discovery order.
-    pub(super) fn find_browser() -> Option<PathBuf> {
-        let pf86 = env_dir("ProgramFiles(x86)");
-        let pf = env_dir("ProgramFiles");
-        let local = env_dir("LOCALAPPDATA");
-        let mut file_candidates: Vec<PathBuf> = Vec::new();
-        let mut push = |base: &Option<PathBuf>, rel: &str| {
-            if let Some(b) = base {
-                file_candidates.push(b.join(rel));
-            }
-        };
-        for rel in [
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"Google\Chrome\Application\chrome.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        ] {
-            push(&pf86, rel);
-            push(&pf, rel);
-            push(&local, rel);
-        }
-        for cand in file_candidates {
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-        for exe in ["msedge.exe", "chrome.exe", "brave.exe"] {
-            if let Some(p) = app_paths(exe) {
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-        None
-    }
-
-    // ---- launch + HWND hooks ----------------------------------------------
-
-    thread_local! {
-        static FIND_TOKEN: std::cell::RefCell<String> = RefCell::new(String::new());
-        static FOUND: RefCell<Vec<isize>> = RefCell::new(Vec::new());
-    }
-
-    extern "system" fn enum_cb(hwnd: isize, _lparam: isize) -> i32 {
-        unsafe {
-            let len = GetWindowTextLengthW(hwnd);
-            if len > 0 && len < 512 {
-                let mut buf = vec![0u16; len as usize + 1];
-                let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                if got > 0 {
-                    let title = String::from_utf16_lossy(&buf[..got as usize]);
-                    FIND_TOKEN.with(|t| {
-                        if title.contains(t.borrow().as_str()) {
-                            FOUND.with(|f| f.borrow_mut().push(hwnd));
-                        }
-                    });
-                }
-            }
-        }
-        1 // continue enumeration
-    }
-
-    fn find_window(token: &str) -> Option<isize> {
-        FIND_TOKEN.with(|t| *t.borrow_mut() = token.to_string());
-        FOUND.with(|f| f.borrow_mut().clear());
-        unsafe {
-            EnumWindows(Some(enum_cb), 0);
-        }
-        FOUND.with(|f| f.borrow().first().copied())
-    }
-
-    /// Materialize the embedded icon so `LoadImageW(LR_LOADFROMFILE)` can
-    /// read it (best-effort; IO failures just skip the icon).
+    /// Materialize the embedded `.ico` for `LoadImageW`.
     fn ensure_icon_file() -> Option<PathBuf> {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -460,18 +543,35 @@ mod win {
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join("zray.ico");
         let same = std::fs::read(&path)
-            .map(|cur| cur.as_slice() == super::ICON_BYTES)
+            .map(|cur| cur.as_slice() == ICON_BYTES)
             .unwrap_or(false);
         if !same {
-            std::fs::write(&path, super::ICON_BYTES).ok()?;
+            std::fs::write(&path, ICON_BYTES).ok()?;
         }
         Some(path)
     }
 
+    unsafe fn load_shared_icon() -> isize {
+        let Some(path) = ensure_icon_file() else {
+            return 0;
+        };
+        let wp = wide(&path.display().to_string());
+        LoadImageW(
+            0,
+            wp.as_ptr(),
+            IMAGE_ICON,
+            0,
+            0,
+            LR_LOADFROMFILE | LR_DEFAULTSIZE | LR_SHARED,
+        )
+    }
+
     unsafe fn apply_dark_mode(hwnd: isize) {
-        // DWMWA_USE_IMMERSIVE_DARK_MODE:20 (Win10 20H1+), fallback19.
         let yes: i32 = 1;
-        for attr in [20u32, 19u32] {
+        for attr in [
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
+        ] {
             let rc = DwmSetWindowAttribute(
                 hwnd,
                 attr,
@@ -482,158 +582,1106 @@ mod win {
                 break;
             }
         }
+        let pref: u32 = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 
-    unsafe fn apply_icon(hwnd: isize) {
-        let Some(path) = ensure_icon_file() else {
-            return;
-        };
-        let wide_path = wide(&path.display().to_string());
-        let hicon = LoadImageW(
-            0,
-            wide_path.as_ptr(),
-            IMAGE_ICON,
-            0,
-            0,
-            LR_LOADFROMFILE | LR_DEFAULTSIZE,
-        );
-        if hicon != 0 {
-            SendMessageW(hwnd, WM_SETICON, 1, hicon); // ICON_BIG
-            SendMessageW(hwnd, WM_SETICON, 0, hicon); // ICON_SMALL
+    // --------------------------- WebView2 discovery -----------------------
+
+    /// Stable WebView2 channel GUID (EdgeUpdate `Clients` key).
+    const WV2_GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+
+    fn arch_dir() -> &'static str {
+        if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else if cfg!(target_arch = "x86") {
+            "x86"
+        } else {
+            "x64"
         }
     }
 
-    /// Strip titlebar/borders and float the popup bottom-right above the
-    /// taskbar, topmost and non-activating (never steals game focus).
-    unsafe fn style_popup(hwnd: isize) {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_EXSTYLE,
-            (ex & !WS_EX_APPWINDOW) | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        );
-        let mut work = Rect::default();
-        let ok = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work, 0);
-        let (x, y) = if ok != 0 {
-            (
-                work.right - super::POPUP_W - 10,
-                work.bottom - super::POPUP_H - 10,
-            )
-        } else {
-            (
-                GetSystemMetrics(SM_CXSCREEN) - super::POPUP_W - 10,
-                GetSystemMetrics(SM_CYSCREEN) - super::POPUP_H - 10,
-            )
-        };
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            super::POPUP_W,
-            super::POPUP_H,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-        );
+    /// Probe the known layouts under an install/version folder.
+    fn dll_in(dir: &Path) -> Option<PathBuf> {
+        let arch = arch_dir();
+        let cands = [
+            dir.join("EBWebView")
+                .join(arch)
+                .join("EmbeddedBrowserWebView.dll"),
+            dir.join(arch).join("EmbeddedBrowserWebView.dll"),
+            dir.join("EmbeddedBrowserWebView.dll"),
+        ];
+        cands.into_iter().find(|p| p.is_file())
     }
 
-    /// Main window: keep the native frame (original Z-Ray aesthetic), apply
-    /// dark mode + custom icon, centered on the primary monitor.
-    unsafe fn style_main(hwnd: isize) {
-        apply_dark_mode(hwnd);
-        apply_icon(hwnd);
-        // Keep a resizable native frame with working min/max boxes (additive
-        // so WS_VISIBLE and friends are never cleared).
-        let cur = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_STYLE,
-            cur | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CAPTION | WS_SYSMENU,
-        );
-        SetWindowPos(
-            hwnd,
-            0,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+    /// Highest-versioned child folder containing the client DLL.
+    fn glob_app_dll(app_root: &Path) -> Option<PathBuf> {
+        let rd = std::fs::read_dir(app_root).ok()?;
+        let mut dirs: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        dirs.reverse();
+        dirs.iter().find_map(|d| dll_in(d))
     }
 
-    /// Launch `url` in Chromium app mode and (async) hook its HWND.
-    /// `main` selects title token + hook set. Returns false when no
-    /// Chromium runtime is installed (caller falls back).
-    pub(super) fn launch_app(url: &str, w: i32, h: i32, main: bool) -> bool {
-        let Some(exe) = find_browser() else {
-            return false;
-        };
-        let profile = std::env::var_os("LOCALAPPDATA")
+    unsafe fn reg_sz(hive: usize, subkey: &str, value: &str, view: u32) -> Option<String> {
+        let sk = wide(subkey);
+        let mut h: usize = 0;
+        if RegOpenKeyExW(hive, sk.as_ptr(), 0, KEY_READ | view, &mut h) != 0 {
+            return None;
+        }
+        let vn = wide(value);
+        let mut typ: u32 = 0;
+        let mut len: u32 = 0;
+        let mut rc = RegQueryValueExW(
+            h,
+            vn.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            std::ptr::null_mut(),
+            &mut len,
+        );
+        if rc != 0 || typ != REG_SZ || len == 0 {
+            RegCloseKey(h);
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize / 2 + 1) as usize];
+        let mut len2 = len;
+        rc = RegQueryValueExW(
+            h,
+            vn.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            buf.as_mut_ptr() as *mut u8,
+            &mut len2,
+        );
+        RegCloseKey(h);
+        if rc != 0 || typ != REG_SZ {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..n]))
+    }
+
+    /// Locate `EmbeddedBrowserWebView.dll`: EdgeUpdate registry clients /
+    /// client-state keys (HKLM + HKCU, 32-bit view) then the well-known
+    /// `Microsoft\EdgeWebView\Application\*` install folders.
+    fn find_webview2_dll() -> Option<PathBuf> {
+        const HKLM: usize = 0x8000_0002;
+        const HKCU: usize = 0x8000_0001;
+        let subkeys = [
+            format!("SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{WV2_GUID}"),
+            format!("SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{WV2_GUID}"),
+            format!("SOFTWARE\\Microsoft\\EdgeUpdate\\ClientState\\{WV2_GUID}"),
+            format!("SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\ClientState\\{WV2_GUID}"),
+        ];
+        for hive in [HKLM, HKCU] {
+            for (i, sub) in subkeys.iter().enumerate() {
+                let view = if i % 2 == 0 { KEY_WOW64_32KEY } else { 0 };
+                if let Some(val) = unsafe { reg_sz(hive, sub, "EBWebView", view) } {
+                    let p = PathBuf::from(val);
+                    if let Some(d) = dll_in(&p) {
+                        return Some(d);
+                    }
+                    if p.is_dir() {
+                        if let Some(d) = glob_app_dll(&p) {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+        }
+        for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+            if let Some(root) = std::env::var_os(var) {
+                let app = PathBuf::from(root)
+                    .join("Microsoft")
+                    .join("EdgeWebView")
+                    .join("Application");
+                if let Some(d) = glob_app_dll(&app) {
+                    return Some(d);
+                }
+            }
+        }
+        None
+    }
+
+    fn user_data_dir() -> String {
+        std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join("ZRay")
-            .join("ChromiumProfile");
-        let mut cmd = Command::new(&exe);
-        cmd.arg(format!("--app={url}"))
-            .arg(format!("--window-size={w},{h}"))
-            .arg("--new-window")
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check");
-        if main {
-            // Center the main window on the primary monitor.
-            unsafe {
-                let x = (GetSystemMetrics(SM_CXSCREEN) - w).div_euclid(2);
-                let y = (GetSystemMetrics(SM_CYSCREEN) - h).div_euclid(2);
-                cmd.arg(format!("--window-position={x},{y}"));
+            .join("ChromiumProfile")
+            .display()
+            .to_string()
+    }
+
+    // --------------------------- WebView2 host ----------------------------
+
+    const IID_IUNKNOWN: Guid = Guid {
+        d1: 0x0000_0000,
+        d2: 0x0000,
+        d3: 0x0000,
+        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    /// `ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler`
+    const IID_ENV_DONE: Guid = Guid {
+        d1: 0x4E8A_3389,
+        d2: 0xC9D8,
+        d3: 0x4BD2,
+        d4: [0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D],
+    };
+    /// `ICoreWebView2CreateCoreWebView2ControllerCompletedHandler`
+    const IID_CTRL_DONE: Guid = Guid {
+        d1: 0x6C48_19F3,
+        d2: 0xC9B7,
+        d3: 0x4260,
+        d4: [0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C],
+    };
+
+    const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hover {
+        None,
+        Close,
+        Max,
+        Min,
+        Retry,
+        Copy,
+    }
+
+    struct HostState {
+        url: String,
+        /// `starting` | `ready` | `no-runtime` | `failed`
+        status: &'static str,
+        detail: String,
+        env: *mut c_void,
+        ctrl: *mut c_void,
+        webview: *mut c_void,
+        hmod: isize,
+        icon: isize,
+        font_title: isize,
+        font_body: isize,
+        font_small: isize,
+        hover: Hover,
+    }
+
+    impl HostState {
+        fn new(url: String) -> HostState {
+            HostState {
+                url,
+                status: "starting",
+                detail: String::new(),
+                env: std::ptr::null_mut(),
+                ctrl: std::ptr::null_mut(),
+                webview: std::ptr::null_mut(),
+                hmod: 0,
+                icon: unsafe { load_shared_icon() },
+                font_title: make_font(17, FW_SEMIBOLD),
+                font_body: make_font(14, 400),
+                font_small: make_font(12, 400),
+                hover: Hover::None,
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        if cmd.spawn().is_err() {
-            return false;
-        }
+    }
 
-        let token = if main {
-            MAIN_WINDOW_TITLE
-        } else {
-            NOTIFY_WINDOW_TITLE
-        };
-        let token = token.to_string();
-        let _ = std::thread::Builder::new()
-            .name("zray-chromium-hook".into())
-            .spawn(move || {
-                // The app window appears asynchronously — poll for it.
-                for _ in 0..100 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    if let Some(hwnd) = find_window(&token) {
-                        unsafe {
-                            if main {
-                                style_main(hwnd);
-                            } else {
-                                style_popup(hwnd);
-                            }
-                        }
-                        let slot = super::hwnd_slot(main);
-                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(hwnd);
-                        return;
+    impl Drop for HostState {
+        fn drop(&mut self) {
+            unsafe {
+                for p in [self.webview, self.ctrl, self.env] {
+                    if !p.is_null() {
+                        com_release(p);
                     }
                 }
-            });
-        true
+                for f in [self.font_title, self.font_body, self.font_small] {
+                    if f != 0 {
+                        DeleteObject(f);
+                    }
+                }
+            }
+        }
+    }
+
+    fn make_font(px: i32, weight: i32) -> isize {
+        unsafe {
+            CreateFontW(
+                -px,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                DEFAULT_PITCH | FF_DONTCARE,
+                wide("Segoe UI").as_ptr(),
+            )
+        }
+    }
+
+    // ------------------------ raw COM handler objects ----------------------
+
+    #[repr(C)]
+    struct ComHandlerVtbl {
+        qi: extern "system" fn(*mut ComHandler, *const Guid, *mut *mut c_void) -> i32,
+        addref: extern "system" fn(*mut ComHandler) -> u32,
+        release: extern "system" fn(*mut ComHandler) -> u32,
+        invoke: extern "system" fn(*mut ComHandler, i32, *mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct ComHandler {
+        vtbl: *const ComHandlerVtbl,
+        refs: AtomicU32,
+        /// 0 = environment-completed handler, 1 = controller-completed handler
+        kind: u8,
+        hwnd: isize,
+        url: String,
+    }
+
+    static HANDLER_VTBL: ComHandlerVtbl = ComHandlerVtbl {
+        qi: handler_qi,
+        addref: handler_addref,
+        release: handler_release,
+        invoke: handler_invoke,
+    };
+
+    extern "system" fn handler_qi(
+        this: *mut ComHandler,
+        riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        unsafe {
+            let h = &*this;
+            let want = if h.kind == 0 {
+                &IID_ENV_DONE
+            } else {
+                &IID_CTRL_DONE
+            };
+            if guid_eq(riid, &IID_IUNKNOWN) || guid_eq(riid, want) {
+                *out = this as *mut c_void;
+                handler_addref(this);
+                0
+            } else {
+                *out = std::ptr::null_mut();
+                E_NOINTERFACE
+            }
+        }
+    }
+
+    extern "system" fn handler_addref(this: *mut ComHandler) -> u32 {
+        unsafe { (*this).refs.fetch_add(1, Ordering::SeqCst) + 1 }
+    }
+
+    extern "system" fn handler_release(this: *mut ComHandler) -> u32 {
+        let n = unsafe { (*this).refs.fetch_sub(1, Ordering::SeqCst) - 1 };
+        if n == 0 {
+            unsafe {
+                drop(Box::from_raw(this));
+            }
+        }
+        n
+    }
+
+    extern "system" fn handler_invoke(this: *mut ComHandler, hr: i32, arg: *mut c_void) -> i32 {
+        unsafe {
+            let h = &*this;
+            let sp = GetWindowLongPtrW(h.hwnd, GWLP_USERDATA) as *mut HostState;
+            if sp.is_null() {
+                return 0;
+            }
+            let st = &mut *sp;
+            match h.kind {
+                0 => {
+                    if hr < 0 || arg.is_null() {
+                        st.status = "failed";
+                        st.detail = format!("environment creation failed ({hr:#x})");
+                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
+                    st.env = arg;
+                    com_addref(arg);
+                    let ch = Box::into_raw(Box::new(ComHandler {
+                        vtbl: &HANDLER_VTBL,
+                        refs: AtomicU32::new(1),
+                        kind: 1,
+                        hwnd: h.hwnd,
+                        url: h.url.clone(),
+                    }));
+                    let r = com_create_controller(arg, h.hwnd, ch as *mut c_void);
+                    handler_release(ch);
+                    if r < 0 {
+                        st.status = "failed";
+                        st.detail = format!("CreateCoreWebView2Controller: {r:#x}");
+                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                    }
+                }
+                1 => {
+                    if hr < 0 || arg.is_null() {
+                        st.status = "failed";
+                        st.detail = format!("controller creation failed ({hr:#x})");
+                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
+                    st.ctrl = arg;
+                    com_addref(arg);
+                    let (cw, chh) = client_size(h.hwnd);
+                    let bounds = Rect {
+                        left: 0,
+                        top: TB_H,
+                        right: cw.max(0),
+                        bottom: chh.max(0),
+                    };
+                    let r1 = com_put_bounds(arg, bounds);
+                    let mut wv: *mut c_void = std::ptr::null_mut();
+                    let r2 = com_get_webview(arg, &mut wv);
+                    if r1 < 0 || r2 < 0 || wv.is_null() {
+                        st.status = "failed";
+                        st.detail = format!("controller bind failed ({r1:#x}/{r2:#x})");
+                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
+                    st.webview = wv;
+                    let uw = wide(&h.url);
+                    let r3 = com_navigate(wv, uw.as_ptr());
+                    if r3 < 0 {
+                        st.status = "failed";
+                        st.detail = format!("Navigate: {r3:#x}");
+                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                        return 0;
+                    }
+                    st.status = "ready";
+                    st.detail.clear();
+                    InvalidateRect(h.hwnd, std::ptr::null(), 0);
+                }
+                _ => {}
+            }
+            0
+        }
+    }
+
+    unsafe fn guid_eq(a: *const Guid, b: &Guid) -> bool {
+        if a.is_null() {
+            return false;
+        }
+        *a == *b
+    }
+
+    unsafe fn com_vtbl(p: *mut c_void) -> *const *const usize {
+        *(p as *const *const *const usize)
+    }
+
+    unsafe fn com_addref(p: *mut c_void) {
+        let vt = com_vtbl(p);
+        let f: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(1));
+        f(p);
+    }
+
+    unsafe fn com_release(p: *mut c_void) {
+        let vt = com_vtbl(p);
+        let f: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(2));
+        f(p);
+    }
+
+    unsafe fn com_create_controller(env: *mut c_void, parent: isize, handler: *mut c_void) -> i32 {
+        let vt = com_vtbl(env);
+        let f: extern "system" fn(*mut c_void, isize, *mut c_void) -> i32 =
+            std::mem::transmute(*vt.add(3));
+        f(env, parent, handler)
+    }
+
+    unsafe fn com_put_bounds(ctrl: *mut c_void, rc: Rect) -> i32 {
+        let vt = com_vtbl(ctrl);
+        let f: extern "system" fn(*mut c_void, Rect) -> i32 = std::mem::transmute(*vt.add(6));
+        f(ctrl, rc)
+    }
+
+    unsafe fn com_get_webview(ctrl: *mut c_void, out: *mut *mut c_void) -> i32 {
+        let vt = com_vtbl(ctrl);
+        let f: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+            std::mem::transmute(*vt.add(25));
+        f(ctrl, out)
+    }
+
+    unsafe fn com_navigate(wv: *mut c_void, url: *const u16) -> i32 {
+        let vt = com_vtbl(wv);
+        let f: extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(*vt.add(5));
+        f(wv, url)
+    }
+
+    unsafe fn release_webview(st: &mut HostState) {
+        for p in [st.webview, st.ctrl, st.env] {
+            if !p.is_null() {
+                com_release(p);
+            }
+        }
+        st.webview = std::ptr::null_mut();
+        st.ctrl = std::ptr::null_mut();
+        st.env = std::ptr::null_mut();
+    }
+
+    /// Discover the Edge WebView2 client DLL, load it, and kick off
+    /// `CreateWebViewEnvironmentWithOptionsInternal` (async; the completion
+    /// handlers continue the chain on this thread's message pump).
+    unsafe fn webview_start(hwnd: isize, st: &mut HostState) {
+        st.status = "starting";
+        st.detail.clear();
+        let Some(dll) = find_webview2_dll() else {
+            st.status = "no-runtime";
+            st.detail = "EmbeddedBrowserWebView.dll not found (WebView2 runtime missing)".into();
+            return;
+        };
+        let wd = wide(&dll.display().to_string());
+        let hmod = LoadLibraryW(wd.as_ptr());
+        if hmod == 0 {
+            st.status = "no-runtime";
+            st.detail = format!("failed to load {}", dll.display());
+            return;
+        }
+        st.hmod = hmod;
+        let proc = GetProcAddress(
+            hmod,
+            b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr(),
+        );
+        if proc == 0 {
+            st.status = "failed";
+            st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
+            return;
+        }
+        let ud = wide(&user_data_dir());
+        let h = Box::into_raw(Box::new(ComHandler {
+            vtbl: &HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            kind: 0,
+            hwnd,
+            url: st.url.clone(),
+        }));
+        type CreateEnvFn = extern "system" fn(u8, i32, *const u16, *mut c_void, *mut c_void) -> i32;
+        let create: CreateEnvFn = std::mem::transmute(proc);
+        let hr = create(1, 0, ud.as_ptr(), std::ptr::null_mut(), h as *mut c_void);
+        handler_release(h);
+        if hr < 0 {
+            st.status = "failed";
+            st.detail = format!("CreateWebViewEnvironmentWithOptionsInternal: {hr:#x}");
+        }
+    }
+
+    // ------------------------------ GDI paint -----------------------------
+
+    fn fill(hdc: isize, rc: &Rect, color: u32) {
+        unsafe {
+            let b = CreateSolidBrush(color);
+            FillRect(hdc, rc, b);
+            DeleteObject(b);
+        }
+    }
+
+    fn draw_text(hdc: isize, text: &str, rc: &mut Rect, flags: u32, font: isize, color: u32) {
+        unsafe {
+            SelectObject(hdc, font);
+            SetTextColor(hdc, color);
+            SetBkMode(hdc, TRANSPARENT);
+            let t = wide(text);
+            DrawTextW(hdc, t.as_ptr(), t.len() as i32 - 1, rc, flags);
+        }
+    }
+
+    /// Titlebar zones: `[min][max][close]` right-aligned, rest is caption.
+    fn canvas_buttons(w: i32, h: i32) -> [(Rect, Hover, &'static str); 2] {
+        let (b1, b2, bh, gap) = (150, 176, 36, 12);
+        let total = b1 + b2 + gap;
+        let x0 = ((w - total) / 2).max(0);
+        let y0 = (h - 64 - bh).max(TB_H + 8);
+        [
+            (
+                Rect {
+                    left: x0,
+                    top: y0,
+                    right: x0 + b1,
+                    bottom: y0 + bh,
+                },
+                Hover::Retry,
+                "Retry WebView2",
+            ),
+            (
+                Rect {
+                    left: x0 + b1 + gap,
+                    top: y0,
+                    right: x0 + b1 + gap + b2,
+                    bottom: y0 + bh,
+                },
+                Hover::Copy,
+                "Copy Dashboard URL",
+            ),
+        ]
+    }
+
+    fn canvas_hit(w: i32, h: i32, x: i32, y: i32) -> Hover {
+        for (r, hov, _) in canvas_buttons(w, h) {
+            if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+                return hov;
+            }
+        }
+        Hover::None
+    }
+
+    fn draw_titlebar(hdc: isize, w: i32, st: &HostState) {
+        let tb = Rect {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: TB_H,
+        };
+        fill(hdc, &tb, COL_TITLEBAR);
+        let ln = Rect {
+            left: 0,
+            top: TB_H - 1,
+            right: w,
+            bottom: TB_H,
+        };
+        fill(hdc, &ln, COL_LINE);
+        unsafe {
+            if st.icon != 0 {
+                DrawIconEx(hdc, 10, (TB_H - 16) / 2, st.icon, 16, 16, 0, 0, DI_NORMAL);
+            }
+        }
+        let mut tr = Rect {
+            left: 36,
+            top: 0,
+            right: (w - 3 * BTN_W - 8).max(46),
+            bottom: TB_H,
+        };
+        draw_text(
+            hdc,
+            MAIN_WINDOW_TITLE,
+            &mut tr,
+            DT_TITLE,
+            st.font_title,
+            COL_TEXT,
+        );
+        let zones = [
+            (w - 3 * BTN_W, Hover::Min, "─"),
+            (w - 2 * BTN_W, Hover::Max, "□"),
+            (w - BTN_W, Hover::Close, "✕"),
+        ];
+        for (bx, hov, glyph) in zones {
+            let r = Rect {
+                left: bx,
+                top: 0,
+                right: bx + BTN_W,
+                bottom: TB_H,
+            };
+            if st.hover == hov {
+                let c = if hov == Hover::Close {
+                    COL_CLOSE_HOVER
+                } else {
+                    COL_BTN_HOVER
+                };
+                fill(hdc, &r, c);
+            }
+            let mut gr = r;
+            draw_text(hdc, glyph, &mut gr, DT_CENTER_C, st.font_title, COL_TEXT);
+        }
+    }
+
+    fn draw_canvas(hdc: isize, w: i32, h: i32, st: &HostState) {
+        let all = Rect {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        fill(hdc, &all, COL_BG);
+        unsafe {
+            if st.icon != 0 {
+                DrawIconEx(
+                    hdc,
+                    (w - 48) / 2,
+                    TB_H + 36,
+                    st.icon,
+                    48,
+                    48,
+                    0,
+                    0,
+                    DI_NORMAL,
+                );
+            }
+        }
+        let mut tr = Rect {
+            left: 0,
+            top: TB_H + 96,
+            right: w,
+            bottom: TB_H + 96 + 28,
+        };
+        draw_text(
+            hdc,
+            MAIN_WINDOW_TITLE,
+            &mut tr,
+            DT_CENTER_C,
+            st.font_title,
+            COL_TEXT,
+        );
+        let (msg, col) = match st.status {
+            "starting" => ("Starting embedded Chromium (WebView2)…", COL_ACCENT),
+            "no-runtime" => ("WebView2 runtime not found — static canvas mode", COL_RED),
+            _ => ("WebView2 failed to start", COL_RED),
+        };
+        let mut sr = Rect {
+            left: 40,
+            top: TB_H + 140,
+            right: w - 40,
+            bottom: TB_H + 140 + 24,
+        };
+        draw_text(hdc, msg, &mut sr, DT_CENTER_C, st.font_body, col);
+        if !st.detail.is_empty() {
+            let mut dr = Rect {
+                left: 40,
+                top: TB_H + 168,
+                right: w - 40,
+                bottom: TB_H + 168 + 20,
+            };
+            draw_text(
+                hdc,
+                &st.detail,
+                &mut dr,
+                DT_CENTER_C,
+                st.font_small,
+                COL_DIM,
+            );
+        }
+        let url = format!("Dashboard · http://127.0.0.1:{}/", super::port());
+        let mut ur = Rect {
+            left: 40,
+            top: h - 130,
+            right: w - 40,
+            bottom: h - 130 + 20,
+        };
+        draw_text(hdc, &url, &mut ur, DT_CENTER_C, st.font_small, COL_ACCENT);
+        for (r, hov, label) in canvas_buttons(w, h) {
+            unsafe {
+                let brush = CreateSolidBrush(if st.hover == hov {
+                    COL_BTN_HOVER
+                } else {
+                    COL_BTN
+                });
+                let border = if hov == Hover::Retry {
+                    COL_ACCENT
+                } else {
+                    COL_LINE
+                };
+                let pen = CreatePen(PS_SOLID, 1, border);
+                let ob = SelectObject(hdc, brush);
+                let op = SelectObject(hdc, pen);
+                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 8, 8);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(pen);
+                DeleteObject(brush);
+            }
+            let mut lr = r;
+            draw_text(hdc, label, &mut lr, DT_CENTER_C, st.font_body, COL_TEXT);
+        }
+    }
+
+    unsafe fn paint(hwnd: isize, sp: *mut HostState) {
+        let mut ps: PaintStruct = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !sp.is_null() && hdc != 0 {
+            let st = &*sp;
+            let (w, h) = client_size(hwnd);
+            if w > 0 && h > 0 {
+                let bi = BitmapInfoHeader {
+                    bi_size: 40,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = std::ptr::null_mut();
+                let dib = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &mut bits, 0, 0);
+                if dib != 0 && !bits.is_null() {
+                    let mem = CreateCompatibleDC(hdc);
+                    let old = SelectObject(mem, dib);
+                    draw_titlebar(mem, w, st);
+                    if st.status != "ready" {
+                        draw_canvas(mem, w, h, st);
+                    }
+                    BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+                    SelectObject(mem, old);
+                    DeleteDC(mem);
+                    DeleteObject(dib);
+                } else {
+                    draw_titlebar(hdc, w, st);
+                    if st.status != "ready" {
+                        draw_canvas(hdc, w, h, st);
+                    }
+                }
+            }
+        }
+        EndPaint(hwnd, &mut ps);
+    }
+
+    fn copy_text(text: &str) {
+        unsafe {
+            if OpenClipboard(0) == 0 {
+                return;
+            }
+            EmptyClipboard();
+            let mem = GlobalAlloc(GMEM_MOVEABLE, text.len() + 1);
+            if mem != 0 {
+                let p = GlobalLock(mem);
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(text.as_ptr(), p as *mut u8, text.len());
+                    (p as *mut u8).add(text.len()).write(0);
+                    GlobalUnlock(mem);
+                    SetClipboardData(CF_TEXT, mem);
+                }
+            }
+            CloseClipboard();
+        }
+    }
+
+    // ------------------------------ window --------------------------------
+
+    unsafe fn set_hover(hwnd: isize, sp: *mut HostState, h: Hover) {
+        let st = &mut *sp;
+        if st.hover != h {
+            st.hover = h;
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+        }
+    }
+
+    fn ensure_class() -> Result<(), ()> {
+        static OK: AtomicBool = AtomicBool::new(false);
+        if OK.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        unsafe {
+            let name = wide(CLASS_NAME);
+            let cls = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                wnd_proc: wnd_proc as usize,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: GetModuleHandleW(std::ptr::null()),
+                h_icon: 0,
+                h_cursor: LoadCursorW(0, 32512usize as *const u16),
+                hbr_background: 0,
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: name.as_ptr(),
+                h_icon_sm: 0,
+            };
+            if RegisterClassExW(&cls) == 0 {
+                let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if err != 1410 {
+                    return Err(());
+                }
+            }
+        }
+        OK.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    extern "system" fn wnd_proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
+        unsafe {
+            let sp = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut HostState;
+            match msg {
+                WM_ERASEBKGND => 1,
+                WM_PAINT => {
+                    paint(hwnd, sp);
+                    0
+                }
+                WM_SIZE => {
+                    if !sp.is_null() {
+                        let st = &mut *sp;
+                        if !st.ctrl.is_null() {
+                            let mut rc = Rect::default();
+                            GetClientRect(hwnd, &mut rc);
+                            let _ = com_put_bounds(
+                                st.ctrl,
+                                Rect {
+                                    left: 0,
+                                    top: TB_H,
+                                    right: rc.right,
+                                    bottom: rc.bottom,
+                                },
+                            );
+                        }
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    0
+                }
+                WM_NCHITTEST => {
+                    let x = (l & 0xFFFF) as u16 as i16 as i32;
+                    let y = ((l >> 16) & 0xFFFF) as u16 as i16 as i32;
+                    let (cw, ch) = client_size(hwnd);
+                    if y < TB_H {
+                        let h = if x >= cw - BTN_W {
+                            Hover::Close
+                        } else if x >= cw - 2 * BTN_W {
+                            Hover::Max
+                        } else if x >= cw - 3 * BTN_W {
+                            Hover::Min
+                        } else {
+                            Hover::None
+                        };
+                        if !sp.is_null() {
+                            set_hover(hwnd, sp, h);
+                        }
+                        return if h == Hover::None {
+                            HTCAPTION
+                        } else {
+                            HTCLIENT
+                        };
+                    }
+                    if IsZoomed(hwnd) == 0 {
+                        let m = 6;
+                        let edge = if x <= m && y <= m {
+                            Some(HTTOPLEFT)
+                        } else if x >= cw - m && y <= m {
+                            Some(HTTOPRIGHT)
+                        } else if x <= m && y >= ch - m {
+                            Some(HTBOTTOMLEFT)
+                        } else if x >= cw - m && y >= ch - m {
+                            Some(HTBOTTOMRIGHT)
+                        } else if x <= m {
+                            Some(HTLEFT)
+                        } else if x >= cw - m {
+                            Some(HTRIGHT)
+                        } else if y <= m {
+                            Some(HTTOP)
+                        } else if y >= ch - m {
+                            Some(HTBOTTOM)
+                        } else {
+                            None
+                        };
+                        if let Some(hit) = edge {
+                            if !sp.is_null() {
+                                set_hover(hwnd, sp, Hover::None);
+                            }
+                            return hit;
+                        }
+                    }
+                    if !sp.is_null() {
+                        let st = &*sp;
+                        let h = if st.status != "ready" {
+                            canvas_hit(cw, ch, x, y)
+                        } else {
+                            Hover::None
+                        };
+                        set_hover(hwnd, sp, h);
+                    }
+                    HTCLIENT
+                }
+                WM_MOUSEMOVE => {
+                    let mut ev = TrackMouseEv {
+                        cb_size: std::mem::size_of::<TrackMouseEv>() as u32,
+                        dw_flags: TME_LEAVE,
+                        hwnd_track: hwnd,
+                        dw_hover_time: 0,
+                    };
+                    TrackMouseEvent(&mut ev);
+                    0
+                }
+                WM_MOUSELEAVE => {
+                    if !sp.is_null() {
+                        set_hover(hwnd, sp, Hover::None);
+                    }
+                    0
+                }
+                WM_LBUTTONUP => {
+                    if sp.is_null() {
+                        return 0;
+                    }
+                    let st = &mut *sp;
+                    let x = (l & 0xFFFF) as u16 as i16 as i32;
+                    let y = ((l >> 16) & 0xFFFF) as u16 as i16 as i32;
+                    let (cw, ch) = client_size(hwnd);
+                    if y < TB_H {
+                        if x >= cw - BTN_W {
+                            DestroyWindow(hwnd);
+                        } else if x >= cw - 2 * BTN_W {
+                            if IsZoomed(hwnd) != 0 {
+                                ShowWindow(hwnd, SW_RESTORE);
+                            } else {
+                                ShowWindow(hwnd, SW_MAXIMIZE);
+                            }
+                        } else if x >= cw - 3 * BTN_W {
+                            ShowWindow(hwnd, SW_MINIMIZE);
+                        }
+                        return 0;
+                    }
+                    if st.status != "ready" {
+                        match canvas_hit(cw, ch, x, y) {
+                            Hover::Retry => {
+                                if st.status != "starting" {
+                                    release_webview(st);
+                                    webview_start(hwnd, st);
+                                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                                }
+                            }
+                            Hover::Copy => {
+                                copy_text(&format!("http://127.0.0.1:{}/", super::port()));
+                                st.detail = "Dashboard URL copied to clipboard".into();
+                                InvalidateRect(hwnd, std::ptr::null(), 0);
+                            }
+                            _ => {}
+                        }
+                    }
+                    0
+                }
+                WM_GETMINMAXINFO => {
+                    if l != 0 {
+                        let mi = l as *mut MinMaxInfo;
+                        let (ww, wh) = work_area();
+                        (*mi).pt_max_position = Point { x: 0, y: 0 };
+                        (*mi).pt_max_size = Point { x: ww, y: wh };
+                    }
+                    0
+                }
+                WM_SYSCOMMAND => {
+                    let cmd = w & 0xFFF0;
+                    if cmd == SC_CLOSE {
+                        DestroyWindow(hwnd);
+                        0
+                    } else if cmd == SC_KEYMENU {
+                        0
+                    } else {
+                        DefWindowProcW(hwnd, msg, w, l)
+                    }
+                }
+                WM_DESTROY => {
+                    if !sp.is_null() {
+                        let b = Box::from_raw(sp);
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                        drop(b);
+                    }
+                    PostQuitMessage(0);
+                    0
+                }
+                _ => DefWindowProcW(hwnd, msg, w, l),
+            }
+        }
+    }
+
+    fn main_ui_thread(port: u16) {
+        unsafe {
+            let _ = CoInitializeEx(std::ptr::null_mut(), 0); // COINIT_APARTMENTTHREADED
+            if ensure_class().is_err() {
+                CoUninitialize();
+                return;
+            }
+            let url = format!("http://127.0.0.1:{port}/");
+            let st = Box::new(HostState::new(url));
+            let cls = wide(CLASS_NAME);
+            let title = wide(MAIN_WINDOW_TITLE);
+            let x = (GetSystemMetrics(SM_CXSCREEN) - MAIN_W) / 2;
+            let y = (GetSystemMetrics(SM_CYSCREEN) - MAIN_H) / 2;
+            let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+            let hwnd = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                cls.as_ptr(),
+                title.as_ptr(),
+                style,
+                x,
+                y,
+                MAIN_W,
+                MAIN_H,
+                0,
+                0,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            );
+            if hwnd == 0 {
+                CoUninitialize();
+                return;
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(st) as isize);
+            let sp = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut HostState;
+            let stref = &mut *sp;
+            apply_dark_mode(hwnd);
+            if stref.icon != 0 {
+                SendMessageW(hwnd, WM_SETICON, 1, stref.icon);
+                SendMessageW(hwnd, WM_SETICON, 0, stref.icon);
+            }
+            webview_start(hwnd, stref);
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+            let mut msg: Msg = std::mem::zeroed();
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            CoUninitialize();
+            // The main window is gone — leave the desktop app entirely.
+            std::process::exit(0);
+        }
+    }
+
+    /// Idempotent: spawn the main-window UI thread (or refocus a live one).
+    pub(super) fn spawn_main_window(port: u16) {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            focus_existing();
+            return;
+        }
+        let res = std::thread::Builder::new()
+            .name("zray-main-ui".into())
+            .spawn(move || main_ui_thread(port));
+        if res.is_err() {
+            STARTED.store(false, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn focus_existing() -> bool {
+        unsafe {
+            let t = wide(MAIN_WINDOW_TITLE);
+            let h = FindWindowW(std::ptr::null(), t.as_ptr());
+            if h == 0 {
+                return false;
+            }
+            ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+            true
+        }
+    }
+
+    pub(super) fn hide_console() {
+        unsafe {
+            let cw = GetConsoleWindow();
+            if cw != 0 {
+                ShowWindow(cw, SW_HIDE);
+            }
+        }
+    }
+
+    pub(super) fn error_box(msg: &str) {
+        unsafe {
+            let m = wide(msg);
+            let c = wide("Z-Ray");
+            MessageBoxW(0, m.as_ptr(), c.as_ptr(), MB_OK | MB_ICONERROR);
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Native notification mini-window page (served at /notify-popup)
+// HTML preview served at /notify-popup (browser fallback renderer)
 // ---------------------------------------------------------------------------
 
-/// Z-Ray's native dark notification card — same aesthetic as the dashboard:
-/// glowing `/icon.png` shield, exact-cause box, four live action buttons,
-/// 60 FPS slide-in and a hover-paused countdown bar.
 pub const NOTIFY_POPUP_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
