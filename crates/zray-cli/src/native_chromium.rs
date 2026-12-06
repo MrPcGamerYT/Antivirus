@@ -131,14 +131,13 @@ pub fn notify_last_json() -> Value {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Windows implementation — frameless Win32 window + in-process WebView2
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
 mod win {
-    use super::{ICON_BYTES, MAIN_H, MAIN_WINDOW_TITLE, MAIN_W};
+    use super::{ICON_BYTES, MAIN_H, MAIN_W, MAIN_WINDOW_TITLE};
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -280,8 +279,14 @@ mod win {
         fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, ini: u32) -> i32;
         fn GetSystemMetrics(idx: i32) -> i32;
         fn SendMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-        fn LoadImageW(inst: isize, name: *const u16, typ: u32, cx: i32, cy: i32, flags: u32)
-            -> isize;
+        fn LoadImageW(
+            inst: isize,
+            name: *const u16,
+            typ: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> isize;
         fn DrawIconEx(
             hdc: isize,
             x: i32,
@@ -369,12 +374,7 @@ mod win {
 
     #[link(name = "dwmapi")]
     extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: isize,
-            attr: u32,
-            value: *const c_void,
-            size: u32,
-        ) -> i32;
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const c_void, size: u32) -> i32;
     }
 
     #[link(name = "advapi32")]
@@ -523,15 +523,12 @@ mod win {
     fn work_area() -> (i32, i32) {
         let mut rc = Rect::default();
         let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                &mut rc as *mut Rect as *mut c_void,
-                0,
-            )
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut Rect as *mut c_void, 0)
         };
         if ok == 0 {
-            (unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe { GetSystemMetrics(SM_CYSCREEN) })
+            (unsafe { GetSystemMetrics(SM_CXSCREEN) }, unsafe {
+                GetSystemMetrics(SM_CYSCREEN)
+            })
         } else {
             (rc.right - rc.left, rc.bottom - rc.top)
         }
@@ -644,8 +641,14 @@ mod win {
         let vn = wide(value);
         let mut typ: u32 = 0;
         let mut len: u32 = 0;
-        let mut rc =
-            RegQueryValueExW(h, vn.as_ptr(), std::ptr::null_mut(), &mut typ, std::ptr::null_mut(), &mut len);
+        let mut rc = RegQueryValueExW(
+            h,
+            vn.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            std::ptr::null_mut(),
+            &mut len,
+        );
         if rc != 0 || typ != REG_SZ || len == 0 {
             RegCloseKey(h);
             return None;
@@ -862,7 +865,11 @@ mod win {
     ) -> i32 {
         unsafe {
             let h = &*this;
-            let want = if h.kind == 0 { &IID_ENV_DONE } else { &IID_CTRL_DONE };
+            let want = if h.kind == 0 {
+                &IID_ENV_DONE
+            } else {
+                &IID_CTRL_DONE
+            };
             if guid_eq(riid, &IID_IUNKNOWN) || guid_eq(riid, want) {
                 *out = this as *mut c_void;
                 handler_addref(this);
@@ -1044,12 +1051,13 @@ mod win {
             return;
         }
         st.hmod = hmod;
-        let proc =
-            GetProcAddress(hmod, b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr());
+        let proc = GetProcAddress(
+            hmod,
+            b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr(),
+        );
         if proc == 0 {
             st.status = "failed";
-            st.detail =
-                "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
+            st.detail = "CreateWebViewEnvironmentWithOptionsInternal entrypoint missing".into();
             return;
         }
         let ud = wide(&user_data_dir());
@@ -1060,8 +1068,7 @@ mod win {
             hwnd,
             url: st.url.clone(),
         }));
-        type CreateEnvFn =
-            extern "system" fn(u8, i32, *const u16, *mut c_void, *mut c_void) -> i32;
+        type CreateEnvFn = extern "system" fn(u8, i32, *const u16, *mut c_void, *mut c_void) -> i32;
         let create: CreateEnvFn = std::mem::transmute(proc);
         let hr = create(1, 0, ud.as_ptr(), std::ptr::null_mut(), h as *mut c_void);
         handler_release(h);
@@ -1156,7 +1163,14 @@ mod win {
             right: (w - 3 * BTN_W - 8).max(46),
             bottom: TB_H,
         };
-        draw_text(hdc, MAIN_WINDOW_TITLE, &mut tr, DT_TITLE, st.font_title, COL_TEXT);
+        draw_text(
+            hdc,
+            MAIN_WINDOW_TITLE,
+            &mut tr,
+            DT_TITLE,
+            st.font_title,
+            COL_TEXT,
+        );
         let zones = [
             (w - 3 * BTN_W, Hover::Min, "─"),
             (w - 2 * BTN_W, Hover::Max, "□"),
@@ -1192,7 +1206,17 @@ mod win {
         fill(hdc, &all, COL_BG);
         unsafe {
             if st.icon != 0 {
-                DrawIconEx(hdc, (w - 48) / 2, TB_H + 36, st.icon, 48, 48, 0, 0, DI_NORMAL);
+                DrawIconEx(
+                    hdc,
+                    (w - 48) / 2,
+                    TB_H + 36,
+                    st.icon,
+                    48,
+                    48,
+                    0,
+                    0,
+                    DI_NORMAL,
+                );
             }
         }
         let mut tr = Rect {
@@ -1228,7 +1252,14 @@ mod win {
                 right: w - 40,
                 bottom: TB_H + 168 + 20,
             };
-            draw_text(hdc, &st.detail, &mut dr, DT_CENTER_C, st.font_small, COL_DIM);
+            draw_text(
+                hdc,
+                &st.detail,
+                &mut dr,
+                DT_CENTER_C,
+                st.font_small,
+                COL_DIM,
+            );
         }
         let url = format!("Dashboard · http://127.0.0.1:{}/", super::port());
         let mut ur = Rect {
