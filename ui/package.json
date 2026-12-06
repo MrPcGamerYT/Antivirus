@@ -1,0 +1,19 @@
+{
+  "name": "zray-ui",
+  "productName": "Z-Ray",
+  "version": "1.3.0",
+  "description": "Z-Ray bundled Electron UI shell (Z-LAG-TOOLBOX-style frameless Chromium engine)",
+  "main": "main.js",
+  "type": "commonjs",
+  "author": "Team Z-Lag",
+  "license": "SEE LICENSE IN LICENSE",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check main.js"
+  },
+  "devDependencies": {
+    "electron": "43.4.0",
+    "rcedit": "^3.0.0"
+  }
+}

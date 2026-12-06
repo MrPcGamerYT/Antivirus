@@ -760,7 +760,7 @@ mod win {
             .to_string()
     }
 
-    // ------------- standalone `--app` Chromium window (engine) -------------
+    // ---------------- UI engines: Electron shell → Chromium ----------------
 
     /// HWND of the external `--app` window (0 = none).
     static EXTERNAL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -839,7 +839,139 @@ mod win {
         }
     }
 
-    /// Installed Chromium-family browser — the primary UI engine.
+    /// Bundled Electron shell (`<base>/ui/electron.exe`) — the FIRST-choice
+    /// UI engine: a self-contained frameless Chromium window in the style
+    /// of Z-LAG-TOOLBOX. Needs no WebView2 runtime and no installed browser.
+    fn find_electron_shell() -> Option<PathBuf> {
+        let mut bases: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                bases.push(d.to_path_buf());
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            bases.push(cwd);
+        }
+        // dev layout: target/{debug,release}/ → walk up to the repo root.
+        if let Some(first) = bases.first().cloned() {
+            let mut p = first;
+            for _ in 0..3 {
+                match p.parent() {
+                    Some(parent) => {
+                        p = parent.to_path_buf();
+                        bases.push(p.clone());
+                    }
+                    None => break,
+                }
+            }
+        }
+        for b in bases {
+            for rel in [
+                PathBuf::from("ui").join("electron.exe"),
+                PathBuf::from("ui")
+                    .join("node_modules")
+                    .join("electron")
+                    .join("dist")
+                    .join("electron.exe"),
+            ] {
+                let cand = b.join(&rel);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    /// Style/hide hook shared by the external engines: waits for the titled
+    /// window, hides the native shell (and, when `styled`, frameless-strips
+    /// a raw `--app` Chromium window). On timeout the native shell surfaces
+    /// `fail_status` / `fail_detail` on its canvas.
+    fn hook_external_window(
+        native_hwnd: isize,
+        styled: bool,
+        fail_status: &'static str,
+        fail_detail: String,
+    ) {
+        let token = MAIN_WINDOW_TITLE.to_string();
+        let _ = std::thread::Builder::new()
+            .name("zray-shell-hook".into())
+            .spawn(move || {
+                for _ in 0..150 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let wins = find_windows(&token, native_hwnd);
+                    if let Some(h) = wins.first().copied() {
+                        EXTERNAL_HWND.store(h, Ordering::SeqCst);
+                        unsafe {
+                            if styled {
+                                style_external_main(h);
+                            }
+                            // The native shell bows out — the desktop window
+                            // is now the main UI.
+                            ShowWindow(native_hwnd, SW_HIDE);
+                        }
+                        if styled {
+                            // Chromium can re-apply its own frame while the
+                            // page loads — restyle once more after it settles.
+                            std::thread::sleep(std::time::Duration::from_millis(1400));
+                            unsafe {
+                                if IsWindow(h) != 0 {
+                                    style_external_main(h);
+                                }
+                            }
+                        } else {
+                            // The Electron shell is already frameless.
+                            unsafe {
+                                SetForegroundWindow(h);
+                            }
+                        }
+                        return;
+                    }
+                }
+                // No window appeared — tell the user on the native shell.
+                unsafe {
+                    let sp = GetWindowLongPtrW(native_hwnd, GWLP_USERDATA) as *mut HostState;
+                    if !sp.is_null() {
+                        let st = &mut *sp;
+                        st.status = fail_status;
+                        st.detail = fail_detail;
+                        InvalidateRect(native_hwnd, std::ptr::null(), 0);
+                    }
+                }
+            });
+    }
+
+    /// Launch the bundled Electron shell (Z-LAG-TOOLBOX-style engine).
+    fn spawn_electron_main(url: &str, native_hwnd: isize) -> bool {
+        use std::process::Command;
+        let Some(exe) = find_electron_shell() else {
+            return false;
+        };
+        let Some(app_dir) = exe.parent() else {
+            return false;
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.arg(app_dir)
+            .arg(format!("--url={url}"))
+            .arg(format!("--width={MAIN_W}"))
+            .arg(format!("--height={MAIN_H}"));
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if cmd.spawn().is_err() {
+            return false;
+        }
+        hook_external_window(
+            native_hwnd,
+            false,
+            "no-shell",
+            "Z-Ray Electron shell window did not appear — reinstall Z-Ray".into(),
+        );
+        true
+    }
+
+    /// Installed Chromium-family browser — the fallback UI engine.
     fn find_browser() -> Option<PathBuf> {
         let pf86 = env_dir("ProgramFiles(x86)");
         let pf = env_dir("ProgramFiles");
@@ -1021,47 +1153,12 @@ mod win {
         if cmd.spawn().is_err() {
             return false;
         }
-        let token = MAIN_WINDOW_TITLE.to_string();
-        let _ = std::thread::Builder::new()
-            .name("zray-chromium-hook".into())
-            .spawn(move || {
-                for _ in 0..150 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let wins = find_windows(&token, native_hwnd);
-                    if let Some(h) = wins.first().copied() {
-                        unsafe {
-                            style_external_main(h);
-                        }
-                        EXTERNAL_HWND.store(h, Ordering::SeqCst);
-                        // The native shell bows out — the standalone
-                        // Chromium window is now the main UI.
-                        unsafe {
-                            ShowWindow(native_hwnd, SW_HIDE);
-                        }
-                        // Chromium can re-apply its own frame while the
-                        // page loads — restyle once more after it settles.
-                        std::thread::sleep(std::time::Duration::from_millis(1400));
-                        unsafe {
-                            if IsWindow(h) != 0 {
-                                style_external_main(h);
-                            }
-                        }
-                        return;
-                    }
-                }
-                // No window appeared — tell the user on the native shell.
-                unsafe {
-                    let sp = GetWindowLongPtrW(native_hwnd, GWLP_USERDATA) as *mut HostState;
-                    if !sp.is_null() {
-                        let st = &mut *sp;
-                        st.status = "no-browser";
-                        st.detail =
-                            "Chromium window did not appear — install Edge, Chrome, or Brave"
-                                .into();
-                        InvalidateRect(native_hwnd, std::ptr::null(), 0);
-                    }
-                }
-            });
+        hook_external_window(
+            native_hwnd,
+            true,
+            "no-browser",
+            "Chromium window did not appear — install Edge, Chrome, or Brave".into(),
+        );
         true
     }
 
@@ -1102,7 +1199,7 @@ mod win {
 
     struct HostState {
         url: String,
-        /// `starting` | `ready` | `external` | `no-browser` | `no-runtime` | `failed`
+        /// `starting` | `ready` | `external` | `no-shell` | `no-browser` | `no-runtime` | `failed`
         status: &'static str,
         detail: String,
         env: *mut c_void,
@@ -1382,9 +1479,15 @@ mod win {
     unsafe fn webview_start(hwnd: isize, st: &mut HostState) {
         st.status = "starting";
         st.detail.clear();
-        // Phase 5 v4 (user decision): the standalone Chromium `--app`
-        // window IS the engine — WebView2 is never even probed when a
-        // Chromium-family browser exists (Edge ships with every Windows).
+        // Phase 5 v5 (user decision): the bundled Electron shell — the
+        // Z-LAG-TOOLBOX engine — is THE UI: a self-contained frameless
+        // Chromium window (no WebView2, no installed browser required).
+        if spawn_electron_main(&st.url, hwnd) {
+            st.status = "external";
+            st.detail = "Z-Ray Electron shell".into();
+            return;
+        }
+        // Shell missing (old install) → standalone `--app` Chromium.
         if spawn_external_main(&st.url, hwnd) {
             st.status = "external";
             st.detail = "standalone Chromium window".into();
@@ -1588,8 +1691,9 @@ mod win {
             COL_TEXT,
         );
         let (msg, col) = match st.status {
-            "starting" => ("Launching standalone Chromium window…", COL_ACCENT),
-            "external" => ("Standalone Chromium is opening…", COL_ACCENT),
+            "starting" => ("Launching Z-Ray desktop window…", COL_ACCENT),
+            "external" => ("Z-Ray desktop window is opening…", COL_ACCENT),
+            "no-shell" => ("Z-Ray UI shell failed — reinstall Z-Ray", COL_RED),
             "no-browser" => (
                 "No Chromium browser found — install Microsoft Edge, Chrome, or Brave",
                 COL_RED,

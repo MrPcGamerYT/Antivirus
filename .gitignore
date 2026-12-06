@@ -10,3 +10,6 @@ __pycache__/
 
 # test canary residue
 *ZRay_Canary.docx
+
+# Electron UI shell deps (package-lock.json is committed)
+node_modules/
