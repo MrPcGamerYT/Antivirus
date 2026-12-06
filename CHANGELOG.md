@@ -2,6 +2,27 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.3.0 — Bundled Electron UI Shell (Electron-Only UI)
+
+### Phase 5 v5 — Electron is THE UI engine (user decision)
+- **Bundled Electron shell** (`ui/`, Electron 43.4.0): Z-Ray's own
+  self-contained **frameless Chromium window**
+  (`frame:false` + hidden titlebar, HTML titlebar is the titlebar,
+  1400×900, min 980×620, `#070A12` background, menu-less dark theme)
+  that needs **no WebView2 runtime and no installed browser**.
+- **Electron-only UI**: the system-browser `--app` Chromium path and the
+  whole legacy WebView2 host were removed from the engine — the chain is
+  **bundled Electron shell → native canvas** (Retry / reinstall hint).
+- Isolated profile `%LOCALAPPDATA%\ZRay\ElectronProfile`; dashboard
+  loads with a cold-start retry loop; `/notify-popup` opens as a small
+  frameless card; every other popup/navigation is denied.
+- Packaging: release CI runs `npm ci` (lockfile committed), stages
+  `electron/dist` + shell files as `dist/ui`, stamps the Z-Ray
+  icon/description onto `electron.exe` (rcedit), and ships the folder
+  in both the portable zip and the NSIS installer (`$INSTDIR\ui`).
+- Closing the shell quits it — tray/double-click focus relaunches it
+  (same contract as the other engines).
+
 ## v1.2.0 — Standalone Chromium Engine (No WebView2 Dependency)
 
 ### Phase 5 v4 — Chromium IS the engine (user decision)

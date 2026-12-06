@@ -80,6 +80,12 @@ Section "Z-Ray (required)" SEC_MAIN
   File "..\target\release\${PRODUCT_EXE}"
   File "..\assets\zray.ico"
 
+  ; Bundled Electron UI shell — self-contained frameless Chromium engine
+  ; (first-choice UI; no WebView2 runtime or installed browser needed).
+  SetOutPath "$INSTDIR\ui"
+  File /r "..\dist\ui\*.*"
+  SetOutPath "$INSTDIR"
+
   ; --- Start Menu + Desktop shortcuts -------------------------------------
   CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
   CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Z-Ray Antivirus.lnk" "$INSTDIR\${PRODUCT_EXE}" "gui" "$INSTDIR\zray.ico"
@@ -162,6 +168,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${PRODUCT_EXE}"
   Delete "$INSTDIR\zray.ico"
   Delete "$INSTDIR\uninstall.exe"
+  RMDir /r "$INSTDIR\ui"
   RMDir "$INSTDIR"
 SectionEnd
 

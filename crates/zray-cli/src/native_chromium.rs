@@ -153,8 +153,8 @@ pub fn notify_last_json() -> Value {
 mod win {
     use super::{ICON_BYTES, MAIN_H, MAIN_W, MAIN_WINDOW_TITLE};
     use std::ffi::c_void;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     // ------------------------------ structs ------------------------------
 
@@ -243,15 +243,6 @@ mod win {
         bi_clr_important: u32,
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy, PartialEq)]
-    struct Guid {
-        d1: u32,
-        d2: u16,
-        d3: u16,
-        d4: [u8; 8],
-    }
-
     // -------------------------------- FFI --------------------------------
 
     #[link(name = "user32")]
@@ -318,15 +309,6 @@ mod win {
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn IsWindow(hwnd: isize) -> i32;
         fn ReleaseCapture() -> i32;
-        fn SetWindowPos(
-            hwnd: isize,
-            insert_after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
         fn IsZoomed(hwnd: isize) -> i32;
         fn TrackMouseEvent(ev: *mut TrackMouseEv) -> i32;
         fn OpenClipboard(owner: isize) -> i32;
@@ -385,8 +367,6 @@ mod win {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(name: *const u16) -> isize;
-        fn LoadLibraryW(path: *const u16) -> isize;
-        fn GetProcAddress(module: isize, name: *const u8) -> isize;
         fn GetConsoleWindow() -> isize;
         fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
         fn GlobalLock(mem: isize) -> *mut c_void;
@@ -404,36 +384,13 @@ mod win {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, value: *const c_void, size: u32) -> i32;
     }
 
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegOpenKeyExW(
-            hkey: usize,
-            subkey: *const u16,
-            opts: u32,
-            sam: u32,
-            out: *mut usize,
-        ) -> i32;
-        fn RegQueryValueExW(
-            hkey: usize,
-            name: *const u16,
-            reserved: *mut u32,
-            typ: *mut u32,
-            data: *mut u8,
-            len: *mut u32,
-        ) -> i32;
-        fn RegCloseKey(hkey: usize) -> i32;
-    }
-
     // ------------------------------- consts ------------------------------
 
     const CLASS_NAME: &str = "ZRayNativeWindow";
     const GWLP_USERDATA: i32 = -21;
-    const GWL_STYLE: i32 = -16;
-    const GWL_EXSTYLE: i32 = -20;
 
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_THICKFRAME: u32 = 0x0004_0000;
-    const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_MINIMIZEBOX: u32 = 0x0002_0000;
     const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     const WS_SYSMENU: u32 = 0x0008_0000;
@@ -481,16 +438,8 @@ mod win {
     const LR_SHARED: u32 = 0x8000;
     const DI_NORMAL: u32 = 0x0003;
 
-    const KEY_READ: u32 = 0x20019;
-    const KEY_WOW64_32KEY: u32 = 0x0200;
-    const KEY_WOW64_64KEY: u32 = 0x0100;
-    const REG_SZ: u32 = 1;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const WM_NCLBUTTONDOWN: u32 = 0x00A1;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
 
     /// Custom titlebar height (webview bounds start below it).
     const TB_H: i32 = 36;
@@ -628,273 +577,119 @@ mod win {
         );
     }
 
-    // --------------------------- WebView2 discovery -----------------------
-
-    /// Stable WebView2 channel GUID (EdgeUpdate `Clients` key).
-    const WV2_GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-
-    fn arch_dir() -> &'static str {
-        if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else if cfg!(target_arch = "x86") {
-            "x86"
-        } else {
-            "x64"
-        }
-    }
-
-    /// Probe the known layouts under an install/version folder.
-    fn dll_in(dir: &Path) -> Option<PathBuf> {
-        let arch = arch_dir();
-        let cands = [
-            dir.join("EBWebView")
-                .join(arch)
-                .join("EmbeddedBrowserWebView.dll"),
-            dir.join(arch).join("EmbeddedBrowserWebView.dll"),
-            dir.join("EmbeddedBrowserWebView.dll"),
-        ];
-        cands.into_iter().find(|p| p.is_file())
-    }
-
-    /// Highest-versioned child folder containing the client DLL.
-    fn glob_app_dll(app_root: &Path) -> Option<PathBuf> {
-        let rd = std::fs::read_dir(app_root).ok()?;
-        let mut dirs: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        dirs.reverse();
-        dirs.iter().find_map(|d| dll_in(d))
-    }
-
-    unsafe fn reg_sz(hive: usize, subkey: &str, value: &str, view: u32) -> Option<String> {
-        let sk = wide(subkey);
-        let mut h: usize = 0;
-        if RegOpenKeyExW(hive, sk.as_ptr(), 0, KEY_READ | view, &mut h) != 0 {
-            return None;
-        }
-        let vn = wide(value);
-        let mut typ: u32 = 0;
-        let mut len: u32 = 0;
-        let mut rc = RegQueryValueExW(
-            h,
-            vn.as_ptr(),
-            std::ptr::null_mut(),
-            &mut typ,
-            std::ptr::null_mut(),
-            &mut len,
-        );
-        if rc != 0 || typ != REG_SZ || len == 0 {
-            RegCloseKey(h);
-            return None;
-        }
-        let mut buf = vec![0u16; (len as usize / 2 + 1) as usize];
-        let mut len2 = len;
-        rc = RegQueryValueExW(
-            h,
-            vn.as_ptr(),
-            std::ptr::null_mut(),
-            &mut typ,
-            buf.as_mut_ptr() as *mut u8,
-            &mut len2,
-        );
-        RegCloseKey(h);
-        if rc != 0 || typ != REG_SZ {
-            return None;
-        }
-        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..n]))
-    }
-
-    /// Locate `EmbeddedBrowserWebView.dll`: EdgeUpdate registry clients /
-    /// client-state keys (HKLM + HKCU, 32-bit view) then the well-known
-    /// `Microsoft\EdgeWebView\Application\*` install folders.
-    fn find_webview2_dll() -> Option<PathBuf> {
-        const HKLM: usize = 0x8000_0002;
-        const HKCU: usize = 0x8000_0001;
-        let subkeys = [
-            format!("SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{WV2_GUID}"),
-            format!("SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{WV2_GUID}"),
-            format!("SOFTWARE\\Microsoft\\EdgeUpdate\\ClientState\\{WV2_GUID}"),
-            format!("SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\ClientState\\{WV2_GUID}"),
-        ];
-        for hive in [HKLM, HKCU] {
-            for (i, sub) in subkeys.iter().enumerate() {
-                let view = if i % 2 == 0 { KEY_WOW64_32KEY } else { 0 };
-                if let Some(val) = unsafe { reg_sz(hive, sub, "EBWebView", view) } {
-                    let p = PathBuf::from(val);
-                    if let Some(d) = dll_in(&p) {
-                        return Some(d);
-                    }
-                    if p.is_dir() {
-                        if let Some(d) = glob_app_dll(&p) {
-                            return Some(d);
-                        }
-                    }
-                }
-            }
-        }
-        for var in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(root) = std::env::var_os(var) {
-                let app = PathBuf::from(root)
-                    .join("Microsoft")
-                    .join("EdgeWebView")
-                    .join("Application");
-                if let Some(d) = glob_app_dll(&app) {
-                    return Some(d);
-                }
-            }
-        }
-        None
-    }
-
-    fn user_data_dir() -> String {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("ZRay")
-            .join("ChromiumProfile")
-            .display()
-            .to_string()
-    }
-
-    // ------------- standalone `--app` Chromium window (engine) -------------
+    // ------------------ UI engine: bundled Electron shell ------------------
 
     /// HWND of the external `--app` window (0 = none).
     static EXTERNAL_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
     /// HWND of the native shell window (0 = not created yet).
     static NATIVE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-    fn env_dir(name: &str) -> Option<PathBuf> {
-        std::env::var_os(name).map(PathBuf::from)
-    }
-
-    /// Registry `App Paths` lookup (HKLM, default value = full path).
-    fn app_paths(exe: &str) -> Option<PathBuf> {
-        let sub = wide(&format!(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
-        ));
-        let mut hkey: usize = 0;
-        let rc = unsafe {
-            RegOpenKeyExW(
-                0x8000_0002,
-                sub.as_ptr(),
-                0,
-                KEY_READ | KEY_WOW64_64KEY,
-                &mut hkey,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        let mut ty: u32 = 0;
-        let mut len: u32 = 0;
-        let empty = wide("");
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                empty.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                std::ptr::null_mut(),
-                &mut len,
-            )
-        };
-        if rc != 0 || len == 0 || len > 4096 || ty != REG_SZ {
-            unsafe {
-                RegCloseKey(hkey);
-            }
-            return None;
-        }
-        let mut buf = vec![0u8; len as usize];
-        let rc = unsafe {
-            RegQueryValueExW(
-                hkey,
-                empty.as_ptr(),
-                std::ptr::null_mut(),
-                &mut ty,
-                buf.as_mut_ptr(),
-                &mut len,
-            )
-        };
-        unsafe {
-            RegCloseKey(hkey);
-        }
-        if rc != 0 {
-            return None;
-        }
-        buf.truncate(len as usize);
-        let units: Vec<u16> = buf
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        let s = String::from_utf16_lossy(&units);
-        let p = PathBuf::from(s.trim_matches('\0'));
-        if p.is_file() {
-            Some(p)
-        } else {
-            None
-        }
-    }
-
-    /// Installed Chromium-family browser — the primary UI engine.
-    fn find_browser() -> Option<PathBuf> {
-        let pf86 = env_dir("ProgramFiles(x86)");
-        let pf = env_dir("ProgramFiles");
-        let local = env_dir("LOCALAPPDATA");
-        let mut cands: Vec<PathBuf> = Vec::new();
-        let mut push = |base: &Option<PathBuf>, rel: &str| {
-            if let Some(b) = base {
-                cands.push(b.join(rel));
-            }
-        };
-        for rel in [
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"Microsoft\Edge Beta\Application\msedge.exe",
-            r"Microsoft\Edge Dev\Application\msedge.exe",
-            r"Google\Chrome\Application\chrome.exe",
-            r"Google\Chrome Beta\Application\chrome.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            r"Vivaldi\Application\vivaldi.exe",
-            r"Chromium\Application\chrome.exe",
-            r"Opera\opera.exe",
-        ] {
-            push(&pf86, rel);
-            push(&pf, rel);
-            push(&local, rel);
-        }
-        for cand in cands {
-            if cand.is_file() {
-                return Some(cand);
+    /// Bundled Electron shell (`<base>/ui/electron.exe`) — the FIRST-choice
+    /// UI engine: a self-contained frameless Chromium window in the style
+    /// for Z-Ray. Needs no WebView2 runtime and no installed browser.
+    fn find_electron_shell() -> Option<PathBuf> {
+        let mut bases: Vec<PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(d) = exe.parent() {
+                bases.push(d.to_path_buf());
             }
         }
-        for exe in [
-            "msedge.exe",
-            "chrome.exe",
-            "brave.exe",
-            "vivaldi.exe",
-            "opera.exe",
-        ] {
-            if let Some(p) = app_paths(exe) {
-                if p.is_file() {
-                    return Some(p);
+        if let Ok(cwd) = std::env::current_dir() {
+            bases.push(cwd);
+        }
+        // dev layout: target/{debug,release}/ → walk up to the repo root.
+        if let Some(first) = bases.first().cloned() {
+            let mut p = first;
+            for _ in 0..3 {
+                match p.parent() {
+                    Some(parent) => {
+                        p = parent.to_path_buf();
+                        bases.push(p.clone());
+                    }
+                    None => break,
                 }
             }
         }
-        // Last resort: whatever is on PATH.
-        if let Some(path) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path) {
-                for exe in ["msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe"] {
-                    let p = dir.join(exe);
-                    if p.is_file() {
-                        return Some(p);
-                    }
+        for b in bases {
+            for rel in [
+                PathBuf::from("ui").join("electron.exe"),
+                PathBuf::from("ui")
+                    .join("node_modules")
+                    .join("electron")
+                    .join("dist")
+                    .join("electron.exe"),
+            ] {
+                let cand = b.join(&rel);
+                if cand.is_file() {
+                    return Some(cand);
                 }
             }
         }
         None
+    }
+
+    /// Hide-the-shell hook: waits for the titled Electron window, hides
+    /// the native shell, and focuses the new window. On timeout the native
+    /// shell surfaces `fail_status` / `fail_detail` on its canvas.
+    fn hook_external_window(native_hwnd: isize, fail_status: &'static str, fail_detail: String) {
+        let token = MAIN_WINDOW_TITLE.to_string();
+        let _ = std::thread::Builder::new()
+            .name("zray-shell-hook".into())
+            .spawn(move || {
+                for _ in 0..150 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let wins = find_windows(&token, native_hwnd);
+                    if let Some(h) = wins.first().copied() {
+                        EXTERNAL_HWND.store(h, Ordering::SeqCst);
+                        unsafe {
+                            // The native shell bows out — the Electron
+                            // window is now the main UI.
+                            ShowWindow(native_hwnd, SW_HIDE);
+                            SetForegroundWindow(h);
+                        }
+                        return;
+                    }
+                }
+                // No window appeared — tell the user on the native shell.
+                unsafe {
+                    let sp = GetWindowLongPtrW(native_hwnd, GWLP_USERDATA) as *mut HostState;
+                    if !sp.is_null() {
+                        let st = &mut *sp;
+                        st.status = fail_status;
+                        st.detail = fail_detail;
+                        InvalidateRect(native_hwnd, std::ptr::null(), 0);
+                    }
+                }
+            });
+    }
+
+    /// Launch the bundled Electron shell (THE UI engine).
+    fn spawn_electron_main(url: &str, native_hwnd: isize) -> bool {
+        use std::process::Command;
+        let Some(exe) = find_electron_shell() else {
+            return false;
+        };
+        let Some(app_dir) = exe.parent() else {
+            return false;
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.arg(app_dir)
+            .arg(format!("--url={url}"))
+            .arg(format!("--width={MAIN_W}"))
+            .arg(format!("--height={MAIN_H}"));
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        if cmd.spawn().is_err() {
+            return false;
+        }
+        hook_external_window(
+            native_hwnd,
+            "no-shell",
+            "Z-Ray Electron shell window did not appear — reinstall Z-Ray".into(),
+        );
+        true
     }
 
     thread_local! {
@@ -963,133 +758,6 @@ mod win {
             .or(Some(wins[0]))
     }
 
-    /// Frameless style-strip for the external `--app` window (spec §2):
-    /// `WS_POPUP | WS_THICKFRAME | WS_VISIBLE`, dark DWM frame, rounded
-    /// corners, `zray.ico`, centered at MAIN_W x MAIN_H.
-    unsafe fn style_external_main(hwnd: isize) {
-        SetWindowLongPtrW(
-            hwnd,
-            GWL_STYLE,
-            (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) as isize,
-        );
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !WS_EX_APPWINDOW as isize);
-        apply_dark_mode(hwnd);
-        let icon = load_shared_icon();
-        if icon != 0 {
-            SendMessageW(hwnd, WM_SETICON, 1, icon);
-            SendMessageW(hwnd, WM_SETICON, 0, icon);
-        }
-        let x = (GetSystemMetrics(SM_CXSCREEN) - MAIN_W) / 2;
-        let y = (GetSystemMetrics(SM_CYSCREEN) - MAIN_H) / 2;
-        SetWindowPos(
-            hwnd,
-            0,
-            x,
-            y,
-            MAIN_W,
-            MAIN_H,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
-    }
-
-    /// Hybrid fallback: launch `url` in an external Chromium-family `--app`
-    /// window (CREATE_NO_WINDOW, isolated profile) and style-strip it to a
-    /// frameless native window. Returns false when no browser is installed
-    /// (caller keeps the GDI canvas as the last resort).
-    fn spawn_external_main(url: &str, native_hwnd: isize) -> bool {
-        use std::process::Command;
-        let Some(exe) = find_browser() else {
-            return false;
-        };
-        let profile = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("ZRay")
-            .join("ChromiumProfile");
-        let mut cmd = Command::new(&exe);
-        cmd.arg(format!("--app={url}"))
-            .arg(format!("--window-size={MAIN_W},{MAIN_H}"))
-            .arg("--new-window")
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check");
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        if cmd.spawn().is_err() {
-            return false;
-        }
-        let token = MAIN_WINDOW_TITLE.to_string();
-        let _ = std::thread::Builder::new()
-            .name("zray-chromium-hook".into())
-            .spawn(move || {
-                for _ in 0..150 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let wins = find_windows(&token, native_hwnd);
-                    if let Some(h) = wins.first().copied() {
-                        unsafe {
-                            style_external_main(h);
-                        }
-                        EXTERNAL_HWND.store(h, Ordering::SeqCst);
-                        // The native shell bows out — the standalone
-                        // Chromium window is now the main UI.
-                        unsafe {
-                            ShowWindow(native_hwnd, SW_HIDE);
-                        }
-                        // Chromium can re-apply its own frame while the
-                        // page loads — restyle once more after it settles.
-                        std::thread::sleep(std::time::Duration::from_millis(1400));
-                        unsafe {
-                            if IsWindow(h) != 0 {
-                                style_external_main(h);
-                            }
-                        }
-                        return;
-                    }
-                }
-                // No window appeared — tell the user on the native shell.
-                unsafe {
-                    let sp = GetWindowLongPtrW(native_hwnd, GWLP_USERDATA) as *mut HostState;
-                    if !sp.is_null() {
-                        let st = &mut *sp;
-                        st.status = "no-browser";
-                        st.detail =
-                            "Chromium window did not appear — install Edge, Chrome, or Brave"
-                                .into();
-                        InvalidateRect(native_hwnd, std::ptr::null(), 0);
-                    }
-                }
-            });
-        true
-    }
-
-    // --------------------------- WebView2 host ----------------------------
-
-    const IID_IUNKNOWN: Guid = Guid {
-        d1: 0x0000_0000,
-        d2: 0x0000,
-        d3: 0x0000,
-        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
-    };
-    /// `ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler`
-    const IID_ENV_DONE: Guid = Guid {
-        d1: 0x4E8A_3389,
-        d2: 0xC9D8,
-        d3: 0x4BD2,
-        d4: [0xB6, 0xB5, 0x12, 0x4F, 0xEE, 0x6C, 0xC1, 0x4D],
-    };
-    /// `ICoreWebView2CreateCoreWebView2ControllerCompletedHandler`
-    const IID_CTRL_DONE: Guid = Guid {
-        d1: 0x6C48_19F3,
-        d2: 0xC9B7,
-        d3: 0x4260,
-        d4: [0x81, 0x27, 0xC9, 0xF5, 0xBD, 0xE7, 0xF6, 0x8C],
-    };
-
-    const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
-
     #[derive(Clone, Copy, PartialEq)]
     enum Hover {
         None,
@@ -1102,13 +770,9 @@ mod win {
 
     struct HostState {
         url: String,
-        /// `starting` | `ready` | `external` | `no-browser` | `no-runtime` | `failed`
+        /// `starting` | `ready` | `external` | `no-shell`
         status: &'static str,
         detail: String,
-        env: *mut c_void,
-        ctrl: *mut c_void,
-        webview: *mut c_void,
-        hmod: isize,
         icon: isize,
         font_title: isize,
         font_body: isize,
@@ -1122,10 +786,6 @@ mod win {
                 url,
                 status: "starting",
                 detail: String::new(),
-                env: std::ptr::null_mut(),
-                ctrl: std::ptr::null_mut(),
-                webview: std::ptr::null_mut(),
-                hmod: 0,
                 icon: unsafe { load_shared_icon() },
                 font_title: make_font(17, FW_SEMIBOLD),
                 font_body: make_font(14, 400),
@@ -1138,11 +798,6 @@ mod win {
     impl Drop for HostState {
         fn drop(&mut self) {
             unsafe {
-                for p in [self.webview, self.ctrl, self.env] {
-                    if !p.is_null() {
-                        com_release(p);
-                    }
-                }
                 for f in [self.font_title, self.font_body, self.font_small] {
                     if f != 0 {
                         DeleteObject(f);
@@ -1173,263 +828,20 @@ mod win {
         }
     }
 
-    // ------------------------ raw COM handler objects ----------------------
-
-    #[repr(C)]
-    struct ComHandlerVtbl {
-        qi: extern "system" fn(*mut ComHandler, *const Guid, *mut *mut c_void) -> i32,
-        addref: extern "system" fn(*mut ComHandler) -> u32,
-        release: extern "system" fn(*mut ComHandler) -> u32,
-        invoke: extern "system" fn(*mut ComHandler, i32, *mut c_void) -> i32,
-    }
-
-    #[repr(C)]
-    struct ComHandler {
-        vtbl: *const ComHandlerVtbl,
-        refs: AtomicU32,
-        /// 0 = environment-completed handler, 1 = controller-completed handler
-        kind: u8,
-        hwnd: isize,
-        url: String,
-    }
-
-    static HANDLER_VTBL: ComHandlerVtbl = ComHandlerVtbl {
-        qi: handler_qi,
-        addref: handler_addref,
-        release: handler_release,
-        invoke: handler_invoke,
-    };
-
-    extern "system" fn handler_qi(
-        this: *mut ComHandler,
-        riid: *const Guid,
-        out: *mut *mut c_void,
-    ) -> i32 {
-        unsafe {
-            let h = &*this;
-            let want = if h.kind == 0 {
-                &IID_ENV_DONE
-            } else {
-                &IID_CTRL_DONE
-            };
-            if guid_eq(riid, &IID_IUNKNOWN) || guid_eq(riid, want) {
-                *out = this as *mut c_void;
-                handler_addref(this);
-                0
-            } else {
-                *out = std::ptr::null_mut();
-                E_NOINTERFACE
-            }
-        }
-    }
-
-    extern "system" fn handler_addref(this: *mut ComHandler) -> u32 {
-        unsafe { (*this).refs.fetch_add(1, Ordering::SeqCst) + 1 }
-    }
-
-    extern "system" fn handler_release(this: *mut ComHandler) -> u32 {
-        let n = unsafe { (*this).refs.fetch_sub(1, Ordering::SeqCst) - 1 };
-        if n == 0 {
-            unsafe {
-                drop(Box::from_raw(this));
-            }
-        }
-        n
-    }
-
-    extern "system" fn handler_invoke(this: *mut ComHandler, hr: i32, arg: *mut c_void) -> i32 {
-        unsafe {
-            let h = &*this;
-            let sp = GetWindowLongPtrW(h.hwnd, GWLP_USERDATA) as *mut HostState;
-            if sp.is_null() {
-                return 0;
-            }
-            let st = &mut *sp;
-            match h.kind {
-                0 => {
-                    if hr < 0 || arg.is_null() {
-                        st.status = "failed";
-                        st.detail = format!("environment creation failed ({hr:#x})");
-                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                        return 0;
-                    }
-                    st.env = arg;
-                    com_addref(arg);
-                    let ch = Box::into_raw(Box::new(ComHandler {
-                        vtbl: &HANDLER_VTBL,
-                        refs: AtomicU32::new(1),
-                        kind: 1,
-                        hwnd: h.hwnd,
-                        url: h.url.clone(),
-                    }));
-                    let r = com_create_controller(arg, h.hwnd, ch as *mut c_void);
-                    handler_release(ch);
-                    if r < 0 {
-                        st.status = "failed";
-                        st.detail = format!("CreateCoreWebView2Controller: {r:#x}");
-                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                    }
-                }
-                1 => {
-                    if hr < 0 || arg.is_null() {
-                        st.status = "failed";
-                        st.detail = format!("controller creation failed ({hr:#x})");
-                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                        return 0;
-                    }
-                    st.ctrl = arg;
-                    com_addref(arg);
-                    let (cw, chh) = client_size(h.hwnd);
-                    // Full-client bounds: the dashboard draws its own
-                    // titlebar (§3); native GDI chrome shows only in fallback.
-                    let bounds = Rect {
-                        left: 0,
-                        top: 0,
-                        right: cw.max(0),
-                        bottom: chh.max(0),
-                    };
-                    let r1 = com_put_bounds(arg, bounds);
-                    let mut wv: *mut c_void = std::ptr::null_mut();
-                    let r2 = com_get_webview(arg, &mut wv);
-                    if r1 < 0 || r2 < 0 || wv.is_null() {
-                        st.status = "failed";
-                        st.detail = format!("controller bind failed ({r1:#x}/{r2:#x})");
-                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                        return 0;
-                    }
-                    st.webview = wv;
-                    let uw = wide(&h.url);
-                    let r3 = com_navigate(wv, uw.as_ptr());
-                    if r3 < 0 {
-                        st.status = "failed";
-                        st.detail = format!("Navigate: {r3:#x}");
-                        InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                        return 0;
-                    }
-                    st.status = "ready";
-                    st.detail.clear();
-                    InvalidateRect(h.hwnd, std::ptr::null(), 0);
-                }
-                _ => {}
-            }
-            0
-        }
-    }
-
-    unsafe fn guid_eq(a: *const Guid, b: &Guid) -> bool {
-        if a.is_null() {
-            return false;
-        }
-        *a == *b
-    }
-
-    unsafe fn com_vtbl(p: *mut c_void) -> *const *const usize {
-        *(p as *const *const *const usize)
-    }
-
-    unsafe fn com_addref(p: *mut c_void) {
-        let vt = com_vtbl(p);
-        let f: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(1));
-        f(p);
-    }
-
-    unsafe fn com_release(p: *mut c_void) {
-        let vt = com_vtbl(p);
-        let f: extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vt.add(2));
-        f(p);
-    }
-
-    unsafe fn com_create_controller(env: *mut c_void, parent: isize, handler: *mut c_void) -> i32 {
-        let vt = com_vtbl(env);
-        let f: extern "system" fn(*mut c_void, isize, *mut c_void) -> i32 =
-            std::mem::transmute(*vt.add(3));
-        f(env, parent, handler)
-    }
-
-    unsafe fn com_put_bounds(ctrl: *mut c_void, rc: Rect) -> i32 {
-        let vt = com_vtbl(ctrl);
-        let f: extern "system" fn(*mut c_void, Rect) -> i32 = std::mem::transmute(*vt.add(6));
-        f(ctrl, rc)
-    }
-
-    unsafe fn com_get_webview(ctrl: *mut c_void, out: *mut *mut c_void) -> i32 {
-        let vt = com_vtbl(ctrl);
-        let f: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
-            std::mem::transmute(*vt.add(25));
-        f(ctrl, out)
-    }
-
-    unsafe fn com_navigate(wv: *mut c_void, url: *const u16) -> i32 {
-        let vt = com_vtbl(wv);
-        let f: extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(*vt.add(5));
-        f(wv, url)
-    }
-
-    unsafe fn release_webview(st: &mut HostState) {
-        for p in [st.webview, st.ctrl, st.env] {
-            if !p.is_null() {
-                com_release(p);
-            }
-        }
-        st.webview = std::ptr::null_mut();
-        st.ctrl = std::ptr::null_mut();
-        st.env = std::ptr::null_mut();
-    }
-
-    /// Discover the Edge WebView2 client DLL, load it, and kick off
-    /// `CreateWebViewEnvironmentWithOptionsInternal` (async; the completion
-    /// handlers continue the chain on this thread's message pump).
+    /// Launch THE UI: the bundled Electron shell — a self-contained
+    /// frameless Chromium window (no WebView2, no installed browser).
+    /// The native canvas (Retry / reinstall hint) is the fallback when
+    /// the `ui/` shell folder is missing.
     unsafe fn webview_start(hwnd: isize, st: &mut HostState) {
         st.status = "starting";
         st.detail.clear();
-        // Phase 5 v4 (user decision): the standalone Chromium `--app`
-        // window IS the engine — WebView2 is never even probed when a
-        // Chromium-family browser exists (Edge ships with every Windows).
-        if spawn_external_main(&st.url, hwnd) {
+        if spawn_electron_main(&st.url, hwnd) {
             st.status = "external";
-            st.detail = "standalone Chromium window".into();
+            st.detail = "Z-Ray Electron shell".into();
             return;
         }
-        // Zero Chromium-family browsers on this machine — only then does
-        // the legacy WebView2 path run, and the canvas is the last resort.
-        let Some(dll) = find_webview2_dll() else {
-            st.status = "no-browser";
-            st.detail = "No Chromium browser found — install Edge, Chrome, or Brave".into();
-            return;
-        };
-        let wd = wide(&dll.display().to_string());
-        let hmod = LoadLibraryW(wd.as_ptr());
-        if hmod == 0 {
-            st.status = "no-browser";
-            st.detail = format!("No Chromium browser ({} won't load)", dll.display());
-            return;
-        }
-        st.hmod = hmod;
-        let proc = GetProcAddress(
-            hmod,
-            b"CreateWebViewEnvironmentWithOptionsInternal\0".as_ptr(),
-        );
-        if proc == 0 {
-            st.status = "no-browser";
-            st.detail = "No Chromium browser — WebView2 entrypoint missing".into();
-            return;
-        }
-        let ud = wide(&user_data_dir());
-        let h = Box::into_raw(Box::new(ComHandler {
-            vtbl: &HANDLER_VTBL,
-            refs: AtomicU32::new(1),
-            kind: 0,
-            hwnd,
-            url: st.url.clone(),
-        }));
-        type CreateEnvFn = extern "system" fn(u8, i32, *const u16, *mut c_void, *mut c_void) -> i32;
-        let create: CreateEnvFn = std::mem::transmute(proc);
-        let hr = create(1, 0, ud.as_ptr(), std::ptr::null_mut(), h as *mut c_void);
-        handler_release(h);
-        if hr < 0 {
-            st.status = "no-browser";
-            st.detail = format!("No Chromium browser — WebView2 env failed ({hr:#x})");
-        }
+        st.status = "no-shell";
+        st.detail = "Bundled UI shell not found — reinstall Z-Ray (ui\\ folder)".into();
     }
 
     // ------------------------------ GDI paint -----------------------------
@@ -1588,8 +1000,9 @@ mod win {
             COL_TEXT,
         );
         let (msg, col) = match st.status {
-            "starting" => ("Launching standalone Chromium window…", COL_ACCENT),
-            "external" => ("Standalone Chromium is opening…", COL_ACCENT),
+            "starting" => ("Launching Z-Ray desktop window…", COL_ACCENT),
+            "external" => ("Z-Ray desktop window is opening…", COL_ACCENT),
+            "no-shell" => ("Z-Ray UI shell failed — reinstall Z-Ray", COL_RED),
             "no-browser" => (
                 "No Chromium browser found — install Microsoft Edge, Chrome, or Brave",
                 COL_RED,
@@ -1767,20 +1180,6 @@ mod win {
                 }
                 WM_SIZE => {
                     if !sp.is_null() {
-                        let st = &mut *sp;
-                        if !st.ctrl.is_null() {
-                            let mut rc = Rect::default();
-                            GetClientRect(hwnd, &mut rc);
-                            let _ = com_put_bounds(
-                                st.ctrl,
-                                Rect {
-                                    left: 0,
-                                    top: 0,
-                                    right: rc.right,
-                                    bottom: rc.bottom,
-                                },
-                            );
-                        }
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                     0
@@ -1890,7 +1289,6 @@ mod win {
                         match canvas_hit(cw, ch, x, y) {
                             Hover::Retry => {
                                 if st.status != "starting" {
-                                    release_webview(st);
                                     webview_start(hwnd, st);
                                     InvalidateRect(hwnd, std::ptr::null(), 0);
                                 }
@@ -2112,17 +1510,18 @@ pub const NOTIFY_POPUP_HTML: &str = r##"<!DOCTYPE html>
 <title>Z-Ray Notification</title>
 <link rel="icon" type="image/png" sizes="512x512" href="/icon.png"/>
 <style>
-:root{--bg:#080C16;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
---accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981}
+/* Design tokens — identical to the Z-Ray dashboard (:root in gui.rs) */
+:root{--bg:#070A12;--panel:#0C1220;--line:#1B2540;--txt:#D7E1F5;--dim:#7C8DB0;
+--accent:#00F5D4;--accent2:#00BBF9;--danger:#FF3B5C;--gold:#F5A623;--ok:#10B981;
+--reason:#00D8FF}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
 body{background:radial-gradient(620px 420px at 85% -15%,#0E1A33 0%,var(--bg) 62%);
-color:var(--txt);font:13px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden;
+color:var(--txt);font:14px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden;
 display:flex;padding:8px}
 #card{flex:1;display:flex;flex-direction:column;gap:8px;
-background:rgba(8,12,22,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-border:1px solid var(--line);border-radius:14px;padding:12px 14px 15px;
-box-shadow:0 18px 50px rgba(0,0,0,.6),0 0 26px rgba(0,245,212,.07);
+background:var(--panel);border:1px solid var(--line);border-radius:14px;
+padding:14px 16px 16px;box-shadow:0 18px 50px rgba(0,0,0,.55);
 position:relative;transform:translateX(30px);opacity:0;will-change:transform,opacity;
 transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 #card.in{transform:translateY(0);opacity:1}
@@ -2132,30 +1531,43 @@ transition:transform .28s cubic-bezier(.16,.84,.44,1),opacity .28s ease-out}
 filter:drop-shadow(0 0 8px rgba(0,245,212,.5));animation:glow 2.2s infinite ease-in-out}
 @keyframes glow{0%,100%{filter:drop-shadow(0 0 5px rgba(0,245,212,.3))}
 50%{filter:drop-shadow(0 0 14px rgba(0,187,249,.8))}}
-.badge{font-size:10px;letter-spacing:.8px;color:var(--accent);border:1px solid #1E3A5F;
-background:#0B1426;padding:3px 8px;border-radius:99px;white-space:nowrap}
+.badge{font-size:11px;font-weight:700;letter-spacing:.6px;color:var(--accent);
+border:1px solid #1E3A5F;background:#0B1426;padding:3px 9px;border-radius:99px;white-space:nowrap}
 .sp{flex:1}
-#pill{font-size:11px;color:var(--dim);border:1px solid var(--line);background:#0B1426;
-padding:3px 9px;border-radius:99px;font-variant-numeric:tabular-nums}
-.x{width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:#101830;
+#pill{font-size:11.5px;color:var(--dim);border:1px solid var(--line);background:#0B1426;
+padding:3px 10px;border-radius:99px;font-variant-numeric:tabular-nums}
+.x{width:28px;height:26px;border-radius:8px;border:1px solid var(--line);background:#101830;
 color:var(--dim);cursor:pointer;font-size:13px}
 .x:hover{color:var(--txt);border-color:#2A3B66}
-#hdr{font-size:14px;font-weight:700}
-#path{font-size:10.5px;color:var(--dim);word-break:break-all}
-.rbadge{font-size:10px;font-weight:700;letter-spacing:.6px;color:var(--accent);
-border-left:4px solid var(--accent);background:rgba(255,255,255,.03);padding:5px 9px;
-border-radius:0 8px 8px 0}
-.exact-reason-highlight{border-left:4px solid var(--accent)}
-mark.reason-chip{background:rgba(0,245,212,.16);color:#fff;border:1px solid var(--accent);
-border-radius:6px;padding:0 6px;font-family:ui-monospace,monospace;font-weight:600}
-#cause{border-left:4px solid var(--accent);background:#0A1120;border-radius:0 10px 10px 0;
-padding:8px 10px;color:#FFFFFF;font-weight:600;font-size:14px;max-height:66px;overflow:auto}
-.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
-.btns button{flex:1 1 calc(50% - 6px);border:1px solid #1E3A5F;
-background:linear-gradient(180deg,#101B33,#0C1424);color:var(--txt);padding:7px 8px;
-border-radius:9px;cursor:pointer;font-size:11.5px}
-.btns button:hover{border-color:var(--accent);color:var(--accent)}
-#st{font-size:10.5px;color:var(--dim);min-height:13px}
+#hdr{font-size:15px;font-weight:650;color:var(--reason)}
+#path{font-size:11.5px;color:var(--dim);word-break:break-all}
+/* Exact replica of the dashboard's .exact-reason-highlight banner */
+.exact-reason-highlight{position:relative;background:rgba(10,16,32,.92);
+border:1px solid var(--reason,#00D8FF);border-left:4px solid var(--reason,#00D8FF);
+border-radius:0 12px 12px 0;padding:10px 12px;
+box-shadow:0 0 16px rgba(0,0,0,.35),0 0 12px color-mix(in srgb,var(--reason,#00D8FF) 25%,transparent)}
+.exact-reason-highlight.sev-malware{--reason:#FF3B5C}
+.exact-reason-highlight.sev-patcher{--reason:#F5A623}
+.exact-reason-highlight.sev-optimizer{--reason:#00D8FF}
+.exact-reason-highlight.sev-clean{--reason:#10B981}
+.exact-reason-highlight .rb-badge{display:block;font-size:11px;font-weight:700;
+letter-spacing:.7px;color:var(--reason,#00D8FF);margin-bottom:6px}
+.exact-reason-highlight .rb-text{font-size:14px;font-weight:600;color:#FFF;
+white-space:pre-wrap;word-break:break-word;max-height:72px;overflow:auto}
+mark.reason-chip{background:color-mix(in srgb,var(--reason,#00D8FF) 24%,#0A1020);color:#FFF;
+border:1px solid var(--reason,#00D8FF);border-radius:6px;padding:1px 7px;font-weight:600;
+font-size:12.5px;margin:0 2px;font-family:ui-monospace,monospace}
+/* Dashboard button system: primary / ghost / danger */
+.btns{display:flex;flex-wrap:wrap;gap:7px;margin-top:auto}
+.btns button{flex:1 1 calc(50% - 7px);border-radius:9px;padding:8px 10px;cursor:pointer;
+font-size:12.5px;background:linear-gradient(135deg,#083B44,#0A4A66);
+border:1px solid #17556A;color:#B9FFF4}
+.btns button:hover{border-color:var(--accent);color:#FFF}
+.btns button.ghost{background:#0C1526;border-color:var(--line);color:var(--dim)}
+.btns button.ghost:hover{color:var(--txt);border-color:#2A3B66}
+.btns button.danger{background:#3A1020;border-color:#7A2038;color:#FFB3C0}
+.btns button.danger:hover{border-color:var(--danger);color:#FFF}
+#st{font-size:11.5px;color:var(--dim);min-height:14px}
 #bar{position:absolute;left:0;bottom:0;height:3px;width:100%;
 border-radius:0 0 14px 14px;overflow:hidden;background:#0A1120}
 #bar i{display:block;height:100%;width:100%;
@@ -2173,8 +1585,10 @@ background:linear-gradient(90deg,var(--accent),var(--accent2))}
   </div>
   <div id="hdr">…</div>
   <div id="path"></div>
-  <div class="rbadge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</div>
-  <div id="cause" class="exact-reason-highlight">…</div>
+  <div id="cause" class="exact-reason-highlight">
+    <span class="rb-badge">🔍 EXACT DETECTION CAUSE — WHY Z-RAY FLAGGED THIS:</span>
+    <div class="rb-text" id="causeText">…</div>
+  </div>
   <div class="btns" id="btns"></div>
   <div id="st"></div>
   <div id="bar"><i id="fill"></i></div>
@@ -2184,13 +1598,16 @@ const $=id=>document.getElementById(id);
 let card=null,seq=0,hold=8000,remain=8000,paused=false,last=0,done=false,raf=null;
 const DEMO={seq:-1,kind:'threat',accent:'#FF3B5C',
  header:'⚡ Z-RAY ALERT: THREAT INTERCEPTED',
- path:'C:\\Users\\you\\Downloads\\fake_crack.bat',
+ path:'C:\\\\Users\\\\you\\\\Downloads\\\\fake_crack.bat',
  cause:'Pretends to be a patcher, but secretly extracts browser passwords to a Discord Webhook.',
  hold_ms:15000,context:'demo',buttons:[
  {label:'✅ Allow & Trust',action:'AllowWhitelist'},
  {label:'↩️ Undo Registry Key',action:'UndoRegistryKey'},
  {label:'🗄️ Quarantine',action:'Quarantine'},
  {label:'🔎 Inspect in Z-Ray',action:'OpenFull'}]};
+const SEV={'#FF3B5C':'sev-malware','#F5A623':'sev-patcher','#00D8FF':'sev-optimizer','#10B981':'sev-clean'};
+const DANGER={'Quarantine','Shred','AbortInstaller'};
+const GHOST={'UndoRegistryKey','UndoInstallerChanges','OpenFull','Quarantined'};
 async function post(u,b){try{const r=await fetch(u,{method:'POST',
  headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  return await r.json()}catch(e){return {ok:false,error:String(e)}}}
@@ -2201,18 +1618,23 @@ async function pull(){try{
  }catch(e){}}
 function render(c){
  card=c;if(c.seq>0)seq=c.seq;hold=c.hold_ms||8000;remain=hold;done=false;paused=false;
+ const ac=c.accent||'#00F5D4';
+ document.documentElement.style.setProperty('--reason',ac);
+ $('card').style.borderColor=ac;
  $('hdr').textContent=c.header||'';
- $('hdr').style.color=c.accent||'var(--accent)';
- $('card').style.borderColor=c.accent||'var(--line)';
  $('path').textContent=c.path||'';
- $('cause').innerHTML=(c.cause||'—').replace(/[&<>"]/g,ch=>
- ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]))
- .replace(/"([^"]{3,60})"/g,'<mark class="reason-chip">$1</mark>');
+ const cause=$('cause');
+ cause.className='exact-reason-highlight '+(SEV[ac.toUpperCase()]||'sev-optimizer');
+ $('causeText').innerHTML=(c.cause||'—').replace(/[&<>\"]/g,ch=>
+ ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[ch]))
+ .replace(/\"([^\"]{3,60})\"/g,'<mark class="reason-chip">$1</mark>');
  $('pill').textContent=Math.max(1,Math.round(hold/1000))+'s';
  $('st').textContent='';
  const bt=$('btns');bt.innerHTML='';
  (c.buttons||[]).forEach(b=>{const el=document.createElement('button');
-  el.textContent=b.label;el.onclick=()=>act(b.action);bt.appendChild(el)});
+  el.textContent=b.label;
+  el.className=DANGER.has(b.action)?'danger':(GHOST.has(b.action)?'ghost':'');
+  el.onclick=()=>act(b.action);bt.appendChild(el)});
  const el=$('card');el.classList.remove('in','out');
  requestAnimationFrame(()=>requestAnimationFrame(()=>el.classList.add('in')));
  last=performance.now();if(!raf)raf=requestAnimationFrame(tick);}

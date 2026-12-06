@@ -87,6 +87,31 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin zray
 
+      - name: Build bundled Electron UI shell (self-contained Chromium)
+        shell: bash
+        run: |
+          # Self-contained frameless Chromium window — the first-choice UI
+          # engine (no WebView2 runtime, no installed browser required).
+          cd ui
+          npm ci --no-audit --no-fund
+          stage="../dist/ui"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp -r node_modules/electron/dist/. "$stage/"
+          # Z-Ray shell app files live beside electron.exe (package.json main)
+          cp package.json main.js "$stage/"
+          cp -r assets "$stage/"
+          # Proper Z-Ray identity on the shell executable
+          npx rcedit "$stage/electron.exe" \
+            --icon assets/icon.ico \
+            --version-string ProductName="Z-Ray" \
+            --version-string FileDescription="Z-Ray UI Shell" \
+            --version-string CompanyName="Team Z-Lag"
+          cd ..
+          test -f dist/ui/electron.exe
+          test -f dist/ui/main.js
+          echo "Electron shell staged ($(du -sh dist/ui | cut -f1))"
+
       - name: Package windows assets
         shell: bash
         run: |
@@ -95,6 +120,8 @@ jobs:
           cp target/release/zray.exe "$stage/"
           # Legacy alias the portable zip has always shipped alongside zray.exe.
           cp target/release/zray.exe "$stage/zlag.exe"
+          # Bundled Electron UI shell (first-choice engine)
+          cp -r dist/ui "$stage/ui"
           cp README.md "$stage/" 2>/dev/null || true
           7z a dist/ZRay-Portable-Windows-x64.zip "$stage/*"
           # Raw binary consumed by `zray update --apply` (SHA256SUMS-verified)
@@ -246,7 +273,7 @@ jobs:
 
           Assets: ZRay-Setup-x86_64.exe (installer v${VER} — custom icon, Explorer
           context menu, Native Chromium UI, Z-Pulse tray shield),
-          ZRay-Portable-Windows-x64.zip (zray.exe + zlag.exe), zray-windows-x64.exe,
+          ZRay-Portable-Windows-x64.zip (zray.exe + zlag.exe + bundled Electron UI shell), zray-windows-x64.exe,
           zray-linux-x86_64, zray-linux-x86_64.tar.gz,
           zray-macos-universal (Apple Silicon + Intel), zray-macos-universal.tar.gz,
           SHA256SUMS.txt.
