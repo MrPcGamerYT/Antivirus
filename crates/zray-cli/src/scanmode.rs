@@ -247,10 +247,7 @@ impl ScanJob {
     fn reap_if_stalled_after(&self, stall: Duration) {
         let stalled = {
             let g = self.lock();
-            g.running
-                && g.last_tick
-                    .map(|t| t.elapsed() >= stall)
-                    .unwrap_or(false)
+            g.running && g.last_tick.map(|t| t.elapsed() >= stall).unwrap_or(false)
         };
         if !stalled {
             return;
