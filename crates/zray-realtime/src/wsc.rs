@@ -384,7 +384,16 @@ mod windows_impl {
 
     fn set_dword(h: isize, name: &str, value: u32) -> Result<(), WscError> {
         let wn = wide(name);
-        let rc = unsafe { RegSetValueExW(h, wn.as_ptr(), 0, REG_DWORD, value.to_le_bytes().as_ptr(), 4) };
+        let rc = unsafe {
+            RegSetValueExW(
+                h,
+                wn.as_ptr(),
+                0,
+                REG_DWORD,
+                value.to_le_bytes().as_ptr(),
+                4,
+            )
+        };
         if rc != 0 {
             return Err(WscError::Com(format!("RegSetValueExW({name}): {rc}")));
         }
