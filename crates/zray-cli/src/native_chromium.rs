@@ -631,11 +631,7 @@ mod win {
     /// Hide-the-shell hook: waits for the titled Electron window, hides
     /// the native shell, and focuses the new window. On timeout the native
     /// shell surfaces `fail_status` / `fail_detail` on its canvas.
-    fn hook_external_window(
-        native_hwnd: isize,
-        fail_status: &'static str,
-        fail_detail: String,
-    ) {
+    fn hook_external_window(native_hwnd: isize, fail_status: &'static str, fail_detail: String) {
         let token = MAIN_WINDOW_TITLE.to_string();
         let _ = std::thread::Builder::new()
             .name("zray-shell-hook".into())
