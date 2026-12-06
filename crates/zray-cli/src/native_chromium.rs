@@ -272,7 +272,6 @@ mod win {
             param: *mut c_void,
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
-        fn DestroyWindow(hwnd: isize) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn UpdateWindow(hwnd: isize) -> i32;
         fn PostQuitMessage(code: i32);
@@ -312,7 +311,6 @@ mod win {
             flip: isize,
             flags: u32,
         ) -> i32;
-        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn EnumWindows(cb: Option<extern "system" fn(isize, isize) -> i32>, lparam: isize) -> i32;
         fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
@@ -430,9 +428,12 @@ mod win {
 
     const CLASS_NAME: &str = "ZRayNativeWindow";
     const GWLP_USERDATA: i32 = -21;
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
 
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_THICKFRAME: u32 = 0x0004_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_MINIMIZEBOX: u32 = 0x0002_0000;
     const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     const WS_SYSMENU: u32 = 0x0008_0000;
@@ -945,7 +946,7 @@ mod win {
         SetWindowLongPtrW(
             hwnd,
             GWL_STYLE,
-            WS_POPUP | WS_THICKFRAME | WS_VISIBLE as isize,
+            (WS_POPUP | WS_THICKFRAME | WS_VISIBLE) as isize,
         );
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !WS_EX_APPWINDOW as isize);
