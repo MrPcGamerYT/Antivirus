@@ -238,12 +238,18 @@ impl ScanJob {
     /// thread may still be blocked inside a file read — when it eventually
     /// returns, finish() is idempotent and the extras are dropped safely.
     fn reap_if_stalled(&self) {
-        const STALL_SECS: u64 = 120;
+        self.reap_if_stalled_after(Duration::from_secs(120));
+    }
+
+    /// Parameterized so tests can force a stall with `Duration::ZERO` —
+    /// never subtract from `Instant::now()` (fresh CI runners' clocks can
+    /// be younger than the subtracted duration, which panics on Windows).
+    fn reap_if_stalled_after(&self, stall: Duration) {
         let stalled = {
             let g = self.lock();
             g.running
                 && g.last_tick
-                    .map(|t| t.elapsed().as_secs() >= STALL_SECS)
+                    .map(|t| t.elapsed() >= stall)
                     .unwrap_or(false)
         };
         if !stalled {
@@ -262,7 +268,7 @@ impl ScanJob {
         let _ = self.finish(serde_json::json!({
             "mode": self.mode,
             "stalled": true,
-            "reason": format!("no progress for {STALL_SECS}s — locked or hung file"),
+            "reason": format!("no progress for {}s — locked or hung file", stall.as_secs()),
         }));
     }
 }
@@ -1410,9 +1416,10 @@ mod tests {
         {
             let mut g = job.lock();
             g.files_scanned = 3;
-            g.last_tick = Some(Instant::now() - Duration::from_secs(600));
         }
-        job.reap_if_stalled();
+        // ZERO threshold: the job's fresh last_tick counts as stalled —
+        // no clock subtraction (panics on freshly booted Windows runners).
+        job.reap_if_stalled_after(Duration::ZERO);
         let snap = job.snapshot();
         assert!(!snap.running, "stalled job must not stay running");
         assert_eq!(snap.files_scanned, 3, "partial results must be kept");
