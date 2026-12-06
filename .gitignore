@@ -9,4 +9,4 @@ __pycache__/
 *.pyc
 
 # test canary residue
-ZRay_Canary.docx
+*ZRay_Canary.docx
