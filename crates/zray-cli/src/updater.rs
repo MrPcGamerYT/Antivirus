@@ -1,5 +1,8 @@
 //! Built-in dual auto-updater: `zray update [--check | --apply]` plus the
-//! dashboard `GET/POST /api/update` bridge.
+//! dashboard `GET/POST /api/update` bridge, plus the background auto loop
+//! (`spawn_auto_loop`) that checks on start + every 6 hours, installs a
+//! SHA-256-verified release, and restarts — permission problems are
+//! surfaced (elevated retry or a visible card), never silently skipped.
 //!
 //! 1. **Rules half** — hot-reload `custom-rules.json` into the running
 //!    engine with zero restart (`reload_rules`).
@@ -12,6 +15,8 @@
 //! CI never needs external network access.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -390,7 +395,12 @@ fn replace_binary(new_bytes_path: &Path, current: &Path) -> Result<(), String> {
                 let _ = std::fs::remove_file(new_bytes_path);
                 Ok::<(), std::io::Error>(())
             })
-            .map_err(|e| format!("cannot write new binary: {e}"))?;
+            .map_err(|e| {
+                // A failed swap must never leave no binary behind — put the
+                // original back before reporting the error.
+                let _ = std::fs::rename(&old_path, current);
+                format!("cannot write new binary: {e}")
+            })?;
         Ok(())
     }
     #[cfg(not(windows))]
@@ -406,10 +416,34 @@ fn replace_binary(new_bytes_path: &Path, current: &Path) -> Result<(), String> {
     }
 }
 
-/// Full self-update. Returns a human-readable summary.
-pub fn apply() -> Result<String, String> {
+/// Why an apply failed. `Permission` keeps the verified download so an
+/// elevated helper can finish the install (nothing is silently dropped).
+pub enum ApplyError {
+    Msg(String),
+    Permission { msg: String, tmp: PathBuf },
+}
+
+/// Serialises every apply path (HTTP button, CLI, auto loop).
+static APPLY_LOCK: Mutex<()> = Mutex::new(());
+
+/// True when a swap failure smells like missing write permission on the
+/// install directory (Program Files etc.).
+pub fn is_permission_swap_msg(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("access is denied")
+        || m.contains("permission denied")
+        || m.contains("os error 5")
+        || m.contains("os error 13")
+        || m.contains("read-only file system")
+        || m.contains("cannot rename running binary")
+        || m.contains("cannot write new binary")
+}
+
+/// Full self-update with typed errors (see [`apply`] for the plain form).
+pub fn apply_ex() -> Result<String, ApplyError> {
+    let _guard = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let current = env!("CARGO_PKG_VERSION");
-    let rel = fetch_latest()?;
+    let rel = fetch_latest().map_err(ApplyError::Msg)?;
     match compare_versions(&rel.tag, current) {
         Some(std::cmp::Ordering::Less) | Some(std::cmp::Ordering::Equal) => {
             return Ok(format!(
@@ -423,40 +457,379 @@ pub fn apply() -> Result<String, String> {
         .assets
         .iter()
         .find(|a| a.name == target_asset_name())
-        .ok_or_else(|| format!("release {} lacks {}", rel.tag, target_asset_name()))?
+        .ok_or_else(|| format!("release {} lacks {}", rel.tag, target_asset_name()))
+        .map_err(ApplyError::Msg)?
         .clone();
     let sums_asset = rel
         .assets
         .iter()
         .find(|a| a.name == "SHA256SUMS.txt")
         .cloned()
-        .ok_or_else(|| "release is missing SHA256SUMS.txt".to_string())?;
+        .ok_or_else(|| "release is missing SHA256SUMS.txt".to_string())
+        .map_err(ApplyError::Msg)?;
 
-    let sums = http_get(&sums_asset.url)?;
+    let sums = http_get(&sums_asset.url).map_err(ApplyError::Msg)?;
     let expected = find_sums_entry(&sums, &asset.name)
-        .ok_or_else(|| format!("SHA256SUMS.txt has no entry for {}", asset.name))?;
+        .ok_or_else(|| format!("SHA256SUMS.txt has no entry for {}", asset.name))
+        .map_err(ApplyError::Msg)?;
 
     let tmp =
         std::env::temp_dir().join(format!("zray-update-{}-{}", std::process::id(), asset.name));
-    download_to(&asset.url, &tmp)?;
-    let bytes = std::fs::read(&tmp).map_err(|e| format!("cannot read download: {e}"))?;
+    download_to(&asset.url, &tmp).map_err(ApplyError::Msg)?;
+    let bytes = std::fs::read(&tmp)
+        .map_err(|e| ApplyError::Msg(format!("cannot read download: {e}")))?;
     if !verify_sha256(&bytes, &expected) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
+        return Err(ApplyError::Msg(format!(
             "SHA-256 mismatch for {} — refusing to install (expected {}, got {})",
             asset.name,
             &expected[..16.min(expected.len())],
             &sha256_hex(&bytes)[..16]
-        ));
+        )));
     }
-    let current_exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
-    replace_binary(&tmp, &current_exe)?;
+    let current_exe = std::env::current_exe()
+        .map_err(|e| ApplyError::Msg(format!("current exe: {e}")))?;
+    if let Err(e) = replace_binary(&tmp, &current_exe) {
+        if is_permission_swap_msg(&e) {
+            return Err(ApplyError::Permission { msg: e, tmp });
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ApplyError::Msg(e));
+    }
     Ok(format!(
         "updated {} → {} (SHA-256 verified, {} bytes)",
         current,
         rel.tag,
         bytes.len()
     ))
+}
+
+/// Full self-update. Returns a human-readable summary.
+pub fn apply() -> Result<String, String> {
+    apply_ex().map_err(|e| match e {
+        ApplyError::Msg(m) | ApplyError::Permission { msg: m, .. } => m,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Auto loop: check → verify → swap → restart (visible, never a silent skip)
+// ---------------------------------------------------------------------------
+
+/// Start the once-per-process background updater (idempotent). Called from
+/// `cmd_tray`, so every long-running UI process (gui, tray, desktop) gets it.
+pub fn spawn_auto_loop() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("zray-updater".into())
+        .spawn(|| {
+            cleanup_old_binary();
+            // Let the UI/shield come up first.
+            std::thread::sleep(std::time::Duration::from_secs(12));
+            loop {
+                auto_update_once();
+                std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[zray-updater] cannot start auto-check thread: {e}");
+    }
+}
+
+/// The relaunch command line = this process's own argv (preserves
+/// `gui --port …`, `tray <paths…>`, or bare `zray.exe` desktop launch).
+fn relaunch_args() -> Vec<String> {
+    std::env::args().skip(1).collect()
+}
+
+fn notify_update(kind: zray_realtime::custom_notify::CardKind, title: &str, cause: &str) {
+    let _ = zray_realtime::custom_notify::show(zray_realtime::custom_notify::CardSpec {
+        kind,
+        header: title.to_string(),
+        path: format!("Z-Ray {} · self-updater", env!("CARGO_PKG_VERSION")),
+        cause: cause.to_string(),
+        micros: None,
+        buttons: Vec::new(),
+        hold_ms: 12_000,
+        context: "updater".to_string(),
+    });
+}
+
+/// One auto-update attempt (network errors + active scans just defer to
+/// the next cycle; install problems are always reported).
+fn auto_update_once() {
+    // Restarting mid-scan would kill the job.
+    if crate::scanmode::progress().is_some() {
+        return;
+    }
+    let c = check();
+    if let Some(e) = &c.error {
+        eprintln!("[zray-updater] auto-check: {e}");
+        return;
+    }
+    if !c.update_available {
+        return;
+    }
+    let latest = c.latest.clone().unwrap_or_default();
+    eprintln!("[zray-updater] {} → {} available; installing", c.current, latest);
+    match apply_ex() {
+        Ok(msg) => {
+            eprintln!("[zray-updater] {msg}");
+            notify_update(
+                zray_realtime::custom_notify::CardKind::Clean,
+                "Z-RAY · UPDATE INSTALLED",
+                &format!("{msg}. Restarting Z-Ray now…"),
+            );
+            match spawn_relaunch_waiter() {
+                Ok(()) => finish_and_exit(),
+                Err(e) => {
+                    let m = format!(
+                        "{msg}, but the automatic restart failed ({e}). Restart Z-Ray manually to finish."
+                    );
+                    eprintln!("[zray-updater] {m}");
+                    notify_update(
+                        zray_realtime::custom_notify::CardKind::Unlicensed,
+                        "Z-RAY · UPDATE INSTALLED",
+                        &m,
+                    );
+                }
+            }
+        }
+        Err(ApplyError::Permission { msg, tmp }) => {
+            eprintln!("[zray-updater] swap failed ({msg}); requesting an elevated install");
+            #[cfg(windows)]
+            {
+                let exe = match std::env::current_exe() {
+                    Ok(e) => e,
+                    Err(e) => {
+                        notify_update(
+                            zray_realtime::custom_notify::CardKind::Unlicensed,
+                            "Z-RAY · UPDATE NEEDS ADMIN",
+                            &format!("Update downloaded, but current exe is unknown ({e})."),
+                        );
+                        return;
+                    }
+                };
+                let args = relaunch_args();
+                match spawn_elevated_install(std::process::id(), &tmp, &exe, &args) {
+                    Ok(()) => {
+                        notify_update(
+                            zray_realtime::custom_notify::CardKind::Clean,
+                            "Z-RAY · UPDATE INSTALLING",
+                            "Administrator approval granted — Z-Ray will swap in the new build and restart.",
+                        );
+                        finish_and_exit();
+                    }
+                    Err(e) => {
+                        let m = format!(
+                            "Update downloaded, but installing it needs Administrator ({e}). Run Z-Ray Setup again or `zray update --apply` from an elevated terminal — this update is NOT skipped."
+                        );
+                        eprintln!("[zray-updater] {m}");
+                        notify_update(
+                            zray_realtime::custom_notify::CardKind::Unlicensed,
+                            "Z-RAY · UPDATE NEEDS ADMIN",
+                            &m,
+                        );
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = tmp;
+                let m = format!(
+                    "Update downloaded but install failed: {msg}. Re-run `zray update --apply` with write access to the install location — this update is NOT skipped."
+                );
+                eprintln!("[zray-updater] {m}");
+                notify_update(
+                    zray_realtime::custom_notify::CardKind::Unlicensed,
+                    "Z-RAY · UPDATE FAILED",
+                    &m,
+                );
+            }
+        }
+        Err(ApplyError::Msg(msg)) => {
+            eprintln!("[zray-updater] update failed: {msg}");
+            notify_update(
+                zray_realtime::custom_notify::CardKind::Unlicensed,
+                "Z-RAY · UPDATE FAILED",
+                &msg,
+            );
+        }
+    }
+}
+
+/// Spawn a detached waiter that starts the new build after this process
+/// exits (the port and tray icon are released by then).
+fn spawn_relaunch_waiter() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    spawn_waiter(std::process::id(), &exe, &relaunch_args())
+}
+
+fn spawn_waiter(pid: u32, exe: &Path, args: &[String]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let script = waiter_ps(pid, exe, args);
+        let path = std::env::temp_dir().join(format!("zray-relaunch-{pid}.ps1"));
+        std::fs::write(&path, &script).map_err(|e| format!("write relaunch script: {e}"))?;
+        let mut c = std::process::Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&path);
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        c.spawn().map_err(|e| format!("spawn relaunch: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let script = waiter_sh(pid, exe, args);
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("spawn relaunch: {e}"))?;
+        Ok(())
+    }
+}
+
+/// Windows: finish a permission-blocked swap from an elevated helper
+/// (UAC prompt). The helper waits for our exit, swaps, relaunches, and
+/// deletes its own script.
+#[cfg(windows)]
+fn spawn_elevated_install(pid: u32, tmp: &Path, exe: &Path, args: &[String]) -> Result<(), String> {
+    let inner = elevated_swap_ps(pid, exe, tmp, args);
+    let inner_path = std::env::temp_dir().join(format!("zray-update-elev-{pid}.ps1"));
+    std::fs::write(&inner_path, &inner).map_err(|e| format!("write install script: {e}"))?;
+    let outer = format!(
+        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',{})",
+        ps_quote(&inner_path.display().to_string())
+    );
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command", &outer]);
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = c.output().map_err(|e| format!("powershell: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&inner_path);
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "elevation was declined".into()
+        } else {
+            err
+        });
+    }
+    Ok(())
+}
+
+/// Graceful exit: close the tray first so no ghost icon remains, then let
+/// the relaunch waiter take over.
+fn finish_and_exit() {
+    #[cfg(windows)]
+    {
+        zray_realtime::tray::request_close();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    std::process::exit(0);
+}
+
+// --- pure script builders (unit-tested on every OS) ------------------------
+
+/// PowerShell single-quote escaping.
+#[cfg(any(windows, test))]
+pub fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// POSIX sh double-quote escaping (char-driven — no escape soup).
+pub fn sh_quote(s: &str) -> String {
+    let bs = '\\';
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        if ch == bs || ch == '"' || ch == '$' || ch == '`' {
+            out.push(bs);
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(any(windows, test))]
+fn ps_arg_array(args: &[String]) -> String {
+    args.iter()
+        .map(|a| ps_quote(a))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Elevated helper: wait for `pid`, swap `tmp` over `exe`, relaunch with
+/// `args`, delete itself. (Raw string: real newlines are legal there.)
+#[cfg(any(windows, test))]
+pub fn elevated_swap_ps(pid: u32, exe: &Path, tmp: &Path, args: &[String]) -> String {
+    format!(
+        r#"$p = {pid}
+while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 400 }}
+$cur = {cur}
+$src = {src}
+$old = $cur + '.old'
+if (Test-Path -LiteralPath $old) {{ Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }}
+if (Test-Path -LiteralPath $cur) {{ Move-Item -LiteralPath $cur -Destination $old -Force -ErrorAction SilentlyContinue }}
+if (Test-Path -LiteralPath $src) {{ Move-Item -LiteralPath $src -Destination $cur -Force }}
+$al = @({al})
+if ($al.Count -gt 0) {{ Start-Process -FilePath $cur -ArgumentList $al -WorkingDirectory (Split-Path -Parent $cur) }} else {{ Start-Process -FilePath $cur -WorkingDirectory (Split-Path -Parent $cur) }}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+"#,
+        pid = pid,
+        cur = ps_quote(&exe.display().to_string()),
+        src = ps_quote(&tmp.display().to_string()),
+        al = ps_arg_array(args),
+    )
+}
+
+/// Non-elevated relaunch waiter (after a successful in-place swap).
+#[cfg(any(windows, test))]
+pub fn waiter_ps(pid: u32, exe: &Path, args: &[String]) -> String {
+    format!(
+        r#"$p = {pid}
+while (Get-Process -Id $p -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 400 }}
+$al = @({al})
+$cur = {cur}
+if ($al.Count -gt 0) {{ Start-Process -FilePath $cur -ArgumentList $al -WorkingDirectory (Split-Path -Parent $cur) }} else {{ Start-Process -FilePath $cur -WorkingDirectory (Split-Path -Parent $cur) }}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+"#,
+        pid = pid,
+        cur = ps_quote(&exe.display().to_string()),
+        al = ps_arg_array(args),
+    )
+}
+
+/// POSIX relaunch waiter.
+pub fn waiter_sh(pid: u32, exe: &Path, args: &[String]) -> String {
+    let dir = exe
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| ".".into());
+    let mut s = format!("while kill -0 {pid} 2>/dev/null; do sleep 0.4; done; ");
+    s.push_str(&format!("cd {} && exec {}", sh_quote(&dir), sh_quote(&exe.display().to_string())));
+    for a in args {
+        s.push(' ');
+        s.push_str(&sh_quote(a));
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -611,5 +984,58 @@ mod tests {
         assert_eq!(name, "zray-windows-x64.exe");
         #[cfg(all(not(windows), target_os = "linux"))]
         assert_eq!(name, "zray-linux-x86_64");
+    }
+
+    #[test]
+    fn swap_permission_classification() {
+        assert!(is_permission_swap_msg(
+            "cannot rename running binary: Access is denied (os error 5)"
+        ));
+        assert!(is_permission_swap_msg("cannot write new binary: Permission denied (os error 13)"));
+        assert!(!is_permission_swap_msg(
+            "SHA-256 mismatch for zray.exe — refusing to install"
+        ));
+        assert!(!is_permission_swap_msg("release v1.2.3 lacks zray-windows-x64.exe"));
+    }
+
+    #[test]
+    fn shell_quoting_roundtrip_shape() {
+        assert_eq!(ps_quote("o'brien"), "'o''brien'");
+        assert!(ps_quote("plain").starts_with("'"));
+        let sq = sh_quote("a b");
+        assert!(sq.starts_with("") && sq.ends_with("") && sq.contains("a b"));
+        let dollar = sh_quote("cost $5");
+        assert!(dollar.starts_with("") && dollar.contains("cost"));
+        assert!(dollar.contains("\\$"), "dollar must be escaped: {dollar}");
+    }
+
+    #[test]
+    fn relaunch_scripts_are_self_contained() {
+        let args = vec![
+            "gui".to_string(),
+            "--port".to_string(),
+            "7878".to_string(),
+        ];
+        let exe = Path::new(r"C:\Program Files\ZRay\zray.exe");
+        let tmp = Path::new(r"C:\Users\z\AppData\Local\Temp\zray-update-9\zray-windows-x64.exe");
+
+        let elev = elevated_swap_ps(4242, exe, tmp, &args);
+        assert!(elev.contains("$p = 4242"));
+        assert!(elev.contains("Get-Process"));
+        assert!(elev.contains("zray-windows-x64.exe"));
+        assert!(elev.contains("Move-Item"));
+        assert!(elev.contains("'--port'"));
+        assert!(elev.contains("zray.exe"));
+
+        let wait = waiter_ps(77, exe, &args);
+        assert!(wait.contains("$p = 77"));
+        assert!(wait.contains("Start-Process"));
+        assert!(wait.contains("'gui'"));
+
+        let sh = waiter_sh(9, Path::new("/opt/zray/zray"), &args);
+        assert!(sh.contains("kill -0 9"));
+        assert!(sh.contains("/opt/zray/zray"));
+        assert!(sh.contains("exec"));
+        assert!(sh.contains("--port"));
     }
 }

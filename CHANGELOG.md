@@ -57,6 +57,21 @@ All notable changes to Z-Ray Antivirus & X-Ray Security.
 - **Notification progress bar** sits inside the rounded toast card instead
   of poking square edges past the corners.
 
+### Auto-updater — checks and installs by itself, never a silent skip
+- Background auto-check on start + every 6 hours: downloads the GitHub
+  release, verifies SHA-256, swaps the binary (with rollback so a failed
+  swap never leaves no program), then restarts through a detached waiter
+  after the tray icon is closed cleanly (no ghost icons).
+- **Permission problems are solved, not skipped**: when the install
+  directory is not writable (e.g. Program Files) the verified download is
+  handed to an elevated helper (UAC) that finishes the swap after exit;
+  declining elevation shows a clear "needs Administrator — not skipped"
+  notification card.
+- Active scans defer the update cycle (a restart never kills a running
+  job); network hiccups just retry next cycle.
+- `zray gui` now logs Windows Security registration failures instead of
+  swallowing them; the Update panel documents the behavior.
+
 ### Tests (CI realtime)
 - Folder `/api/scan` returns a job instantly; `/api/scan/progress` and
   `/api/status` keep answering while it runs; cancel always drains it.

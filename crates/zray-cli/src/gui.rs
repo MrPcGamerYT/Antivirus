@@ -61,7 +61,16 @@ pub fn run(port: u16, open_browser: bool) -> anyhow::Result<()> {
 
     // Windows Security Center: appear in Windows Security as the realtime
     // AV provider (best-effort — Z-Ray Setup registers when elevated).
-    let _ = zray_realtime::wsc::register_av_provider();
+    // Failures are logged (never a silent skip) and shown in the WSC panel.
+    match zray_realtime::wsc::register_av_provider() {
+        Ok(()) => {}
+        #[cfg(windows)]
+        Err(e) => eprintln!(
+            "[zray] Windows Security sync not registered: {e} — run `zray install` or Setup as Administrator"
+        ),
+        #[cfg(not(windows))]
+        Err(_) => {}
+    }
 
     // Drain Cyber-HUD button presses so installer cards work under `zray gui`
     // (shield / smart-scan drain their own loops in their processes).
@@ -1249,8 +1258,9 @@ color:var(--accent);margin-bottom:8px}
 <!-- ======================= UPDATE ======================= -->
 <section class="panel" id="p-update">
   <h2>⬆ Dual Auto-Updater</h2>
-  <div class="sub">GitHub release binary — SHA-256 verified, atomic swap,
-    zero restart.</div>
+  <div class="sub">Auto-checks on start and every 6 hours, installs
+    SHA-256-verified GitHub releases and restarts automatically.
+    Permission problems are reported with an elevated retry — never skipped.</div>
   <div class="grid" style="grid-template-columns:1fr">
     <div class="card">
       <h2 style="font-size:13.5px">Engine binary</h2>

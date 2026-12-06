@@ -192,6 +192,13 @@ fn open_hook() -> &'static std::sync::Mutex<Option<OpenHook>> {
 /// Register the "open/focus the dashboard window" action (Phase 5 §1.2).
 /// Tray shows THIS icon file (the real Z-Ray app icon) in every state.
 /// Call once before [`run`]; procedural icons remain as a fallback.
+/// Close the tray host cleanly (removes the icon). Used before a
+/// self-update restart; no-op when no tray host is running.
+pub fn request_close() {
+    #[cfg(windows)]
+    win::request_close_host();
+}
+
 pub fn set_app_icon_file(path: std::path::PathBuf) {
     let _ = APP_ICON_FILE.set(path);
 }
@@ -516,6 +523,17 @@ mod win {
     use std::sync::Mutex;
 
     static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    /// Ask the tray host window to close — WM_DESTROY removes the icon
+    /// (NIM_DELETE) before the process exits, so no ghost icon remains.
+    pub(super) fn request_close_host() {
+        let h = HOST_HWND.load(Ordering::Relaxed);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h, 0x0010 /*WM_CLOSE*/, 0, 0);
+            }
+        }
+    }
     static CURRENT_ICON: AtomicIsize = AtomicIsize::new(0);
     static CONTROL: Mutex<Option<Arc<PulseControl>>> = Mutex::new(None);
     static CLASS_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

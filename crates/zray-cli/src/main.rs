@@ -991,6 +991,9 @@ fn desktop_launch() -> i32 {
 
 /// `zray tray` — Z-Pulse animated tray icon + shield in one process.
 fn cmd_tray(paths: Vec<PathBuf>) -> i32 {
+    // Background auto-update: check on start + every 6 h, install verified
+    // releases, restart — permission problems surface as cards, not skips.
+    updater::spawn_auto_loop();
     let c = Colors::detect();
     let roots = if paths.is_empty() {
         default_tray_roots()
