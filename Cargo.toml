@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.6.0"
+version = "1.6.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["ZRay Engineering"]
@@ -58,4 +58,8 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# No panic=abort: a panic in one thread (scan worker, tray, a request
+# handler) must NOT kill the whole app — the scan pipeline's
+# catch_unwind wrappers and the dashboard's thread-per-connection
+# server depend on unwinding. abort turned every panic into
+# "tray icon gone + UI frozen mid-scan".

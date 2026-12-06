@@ -747,12 +747,20 @@ pub struct WscStatusReport {
     #[serde(flatten)]
     pub state: WscSyncState,
     pub status_line: String,
+    /// `true` when the `Security Center\Provider\Av_{…}` key exists — the
+    /// Malwarebytes-style registration that makes Windows Security list
+    /// Z-Ray as an installed antivirus with a live productState.
+    pub zray_registered: bool,
 }
 
 impl WscStatusReport {
     pub fn new(state: WscSyncState) -> Self {
         let status_line = state.status_line();
-        Self { state, status_line }
+        Self {
+            state,
+            status_line,
+            zray_registered: av_provider_registered(),
+        }
     }
 }
 

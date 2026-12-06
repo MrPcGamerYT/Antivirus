@@ -1303,12 +1303,30 @@ fn cmd_all(root: PathBuf, json: bool, quiet: bool) -> i32 {
     outcome.exit_code
 }
 
+/// Explorer right-click runs have no console — every outcome must be a
+/// visible popup card, or the menu looks broken ("I clicked and nothing
+/// happened").
+fn show_context_card(path: &Path, cause: &str) {
+    let path_s = path.display().to_string();
+    let spec = zray_realtime::custom_notify::CardSpec::for_verdict(
+        ThreatVerdict::Clean,
+        &path_s,
+        cause,
+        None,
+        &path_s,
+    );
+    let hold = spec.hold_ms.min(8_000);
+    let _ = zray_realtime::custom_notify::show(spec);
+    std::thread::sleep(Duration::from_millis(hold));
+}
+
 /// `scan --context-scan <path>` — Explorer right-click entry point:
 /// real scan → Cyber-HUD popup with action buttons → dashboard deep X-Ray.
 fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
     let c = Colors::detect();
     if !path.exists() {
         eprintln!("{}: path does not exist", path.display());
+        show_context_card(path, "Path does not exist — nothing to scan");
         return 3;
     }
 
@@ -1317,8 +1335,10 @@ fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
     let files = collect_files(path);
     if files.is_empty() {
         eprintln!("no files found under {}", path.display());
+        show_context_card(path, "No readable files at this path — nothing to scan");
         return 3;
     }
+    let mut skipped = 0usize;
     for f in &files {
         match zray_cache::scan_with_cache(f) {
             Ok(report) => {
@@ -1329,6 +1349,7 @@ fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
                 reports.push(report);
             }
             Err(e) => {
+                skipped += 1;
                 if !json {
                     eprintln!("{} {}", c.yellow("skip:"), e);
                 }
@@ -1336,7 +1357,23 @@ fn cmd_context_scan(path: &PathBuf, json: bool, quiet: bool) -> i32 {
         }
     }
     if reports.is_empty() {
+        // Every file was locked / access-denied: SAY so with a card —
+        // never return silently from a right-click.
+        show_context_card(
+            path,
+            &format!(
+                "All {n} files were locked or access denied — nothing readable to scan",
+                n = files.len()
+            ),
+        );
         return 3;
+    }
+    if skipped > 0 && !json && !quiet {
+        println!(
+            "{} {skipped} of {} files skipped (locked or access denied)",
+            c.yellow("note:"),
+            files.len()
+        );
     }
 
     // Worst report drives the notification card.
