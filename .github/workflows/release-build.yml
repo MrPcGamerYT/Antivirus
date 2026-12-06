@@ -87,7 +87,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin zray
 
-      - name: Build bundled Electron UI shell (Z-LAG-TOOLBOX engine)
+      - name: Build bundled Electron UI shell (self-contained Chromium)
         shell: bash
         run: |
           # Self-contained frameless Chromium window — the first-choice UI

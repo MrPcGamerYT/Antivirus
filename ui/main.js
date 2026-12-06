@@ -1,12 +1,12 @@
 /* ============================================================================
- * Z-RAY UI SHELL — bundled Electron engine (modeled on Z-LAG-TOOLBOX)
+ * Z-RAY UI SHELL — bundled Electron engine (Z-Ray's own, self-contained)
  * ----------------------------------------------------------------------------
  * The Rust engine (zray.exe) serves the dashboard on 127.0.0.1 and spawns
  * this shell as the FIRST-choice UI engine — a self-contained frameless
  * Chromium window that needs no WebView2 runtime and no installed browser:
  *
  *   • frame:false + titleBarStyle:'hidden' — the dashboard's HTML titlebar
- *     is the titlebar (same custom-titlebar feel as Z-LAG Toolbox).
+ *     is the titlebar — a native Windows app feel.
  *   • Isolated profile pinned to %LOCALAPPDATA%\ZRay\ElectronProfile.
  *   • Loads http://127.0.0.1:<port>/ with a retry loop (engine may still
  *     be binding the port on cold start).
