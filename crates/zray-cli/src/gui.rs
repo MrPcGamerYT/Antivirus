@@ -1800,7 +1800,7 @@ mod tests {
         let resp = send(
             addr,
             "POST /api/scan HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n",
-            &format!("{{\"path\":\"{}\"}}", dir.display()),
+            &serde_json::json!({ "path": dir }).to_string(),
         );
         assert!(resp.contains("\"job\":true"), "got: {resp}");
 
