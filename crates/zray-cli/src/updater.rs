@@ -476,8 +476,8 @@ pub fn apply_ex() -> Result<String, ApplyError> {
     let tmp =
         std::env::temp_dir().join(format!("zray-update-{}-{}", std::process::id(), asset.name));
     download_to(&asset.url, &tmp).map_err(ApplyError::Msg)?;
-    let bytes = std::fs::read(&tmp)
-        .map_err(|e| ApplyError::Msg(format!("cannot read download: {e}")))?;
+    let bytes =
+        std::fs::read(&tmp).map_err(|e| ApplyError::Msg(format!("cannot read download: {e}")))?;
     if !verify_sha256(&bytes, &expected) {
         let _ = std::fs::remove_file(&tmp);
         return Err(ApplyError::Msg(format!(
@@ -487,8 +487,8 @@ pub fn apply_ex() -> Result<String, ApplyError> {
             &sha256_hex(&bytes)[..16]
         )));
     }
-    let current_exe = std::env::current_exe()
-        .map_err(|e| ApplyError::Msg(format!("current exe: {e}")))?;
+    let current_exe =
+        std::env::current_exe().map_err(|e| ApplyError::Msg(format!("current exe: {e}")))?;
     if let Err(e) = replace_binary(&tmp, &current_exe) {
         if is_permission_swap_msg(&e) {
             return Err(ApplyError::Permission { msg: e, tmp });
@@ -573,7 +573,10 @@ fn auto_update_once() {
         return;
     }
     let latest = c.latest.clone().unwrap_or_default();
-    eprintln!("[zray-updater] {} → {} available; installing", c.current, latest);
+    eprintln!(
+        "[zray-updater] {} → {} available; installing",
+        c.current, latest
+    );
     match apply_ex() {
         Ok(msg) => {
             eprintln!("[zray-updater] {msg}");
@@ -824,7 +827,11 @@ pub fn waiter_sh(pid: u32, exe: &Path, args: &[String]) -> String {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| ".".into());
     let mut s = format!("while kill -0 {pid} 2>/dev/null; do sleep 0.4; done; ");
-    s.push_str(&format!("cd {} && exec {}", sh_quote(&dir), sh_quote(&exe.display().to_string())));
+    s.push_str(&format!(
+        "cd {} && exec {}",
+        sh_quote(&dir),
+        sh_quote(&exe.display().to_string())
+    ));
     for a in args {
         s.push(' ');
         s.push_str(&sh_quote(a));
@@ -991,11 +998,15 @@ mod tests {
         assert!(is_permission_swap_msg(
             "cannot rename running binary: Access is denied (os error 5)"
         ));
-        assert!(is_permission_swap_msg("cannot write new binary: Permission denied (os error 13)"));
+        assert!(is_permission_swap_msg(
+            "cannot write new binary: Permission denied (os error 13)"
+        ));
         assert!(!is_permission_swap_msg(
             "SHA-256 mismatch for zray.exe — refusing to install"
         ));
-        assert!(!is_permission_swap_msg("release v1.2.3 lacks zray-windows-x64.exe"));
+        assert!(!is_permission_swap_msg(
+            "release v1.2.3 lacks zray-windows-x64.exe"
+        ));
     }
 
     #[test]
@@ -1011,11 +1022,7 @@ mod tests {
 
     #[test]
     fn relaunch_scripts_are_self_contained() {
-        let args = vec![
-            "gui".to_string(),
-            "--port".to_string(),
-            "7878".to_string(),
-        ];
+        let args = vec!["gui".to_string(), "--port".to_string(), "7878".to_string()];
         let exe = Path::new(r"C:\Program Files\ZRay\zray.exe");
         let tmp = Path::new(r"C:\Users\z\AppData\Local\Temp\zray-update-9\zray-windows-x64.exe");
 
