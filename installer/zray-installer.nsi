@@ -1,4 +1,4 @@
-﻿; ============================================================================
+; ============================================================================
 ;  Z-Ray — native Windows installer (NSIS)
 ; ----------------------------------------------------------------------------
 ;  Build (on Windows or with makensis available):
@@ -22,11 +22,12 @@
 
 !define PRODUCT_NAME        "Z-Ray"
 !define PRODUCT_PUBLISHER   "Team Z-Lag"
-!define PRODUCT_VERSION     "1.6.0"
+!define PRODUCT_VERSION     "1.6.1"
 !define PRODUCT_EXE         "zray.exe"
 !define PRODUCT_UNINST_KEY  "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay"
 !define PRODUCT_CTX_MENU    "Software\Classes\*\shell\ZRay"
 !define PRODUCT_CTX_DIR     "Software\Classes\Directory\shell\ZRay"
+!define PRODUCT_CTX_BG      "Software\Classes\Directory\Background\shell\ZRay"
 
 ; --- Version info (Explorer → Properties) -----------------
 VIProductVersion "${PRODUCT_VERSION}.0"
@@ -92,7 +93,10 @@ Section "Z-Ray (required)" SEC_MAIN
   WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedProductExe" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedReportingExe" "$INSTDIR\${PRODUCT_EXE}"
   WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "productState" 266240
-  SetRegView 32
+  ; STAY in the 64-bit view for the rest of the section: Explorer reads
+  ; context menus from the 64-bit HKCR only — the old SetRegView 32 here
+  ; landed every menu under WOW6432Node where nobody looks (the "context
+  ; menu missing" bug).
 
   ; Bundled Electron UI shell — self-contained frameless Chromium engine
   ; (first-choice UI; no WebView2 runtime or installed browser needed).
@@ -113,6 +117,10 @@ Section "Z-Ray (required)" SEC_MAIN
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "" "🛡️ Scan with Z-Ray X-Ray"
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
   WriteRegStr HKCR "${PRODUCT_CTX_DIR}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%1"'
+  ; Right-click empty space inside a folder → scan the folder (%V).
+  WriteRegStr HKCR "${PRODUCT_CTX_BG}" "" "🛡️ Scan Folder Here with Z-Ray X-Ray"
+  WriteRegStr HKCR "${PRODUCT_CTX_BG}" "Icon" "$INSTDIR\${PRODUCT_EXE},0"
+  WriteRegStr HKCR "${PRODUCT_CTX_BG}\command" "" '"$INSTDIR\${PRODUCT_EXE}" scan --context-scan "%V"'
 
   ; Archive associations (.zip/.7z/.rar) get the X-Ray menu too
   WriteRegStr HKCR ".zip\shell\ZRay" "" "Scan Inside Archive with Z-Ray X-Ray"
@@ -154,17 +162,28 @@ Section "Z-Ray (required)" SEC_MAIN
 SectionEnd
 
 Section "Uninstall"
+  ; A live zray.exe keeps its own image open: the old uninstaller
+  ; "finished" while the exe stayed on disk. Kill the app (and its
+  ; Electron shell) first, give the handles a moment to drop, then
+  ; everything below deletes with /REBOOTOK as a last resort.
+  nsExec::ExecToLog 'taskkill /F /IM zray.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM electron.exe /T'
+  Sleep 1500
+
   ; --- Reverse PATH/context-menu via the product binary first -------------
   IfFileExists "$INSTDIR\${PRODUCT_EXE}" 0 +2
     nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXE}" uninstall'
 
-  ; --- Context menu (belt & braces) --------------------------------------
+  ; --- Context menu — 64-bit view (what Explorer actually reads) ---------
+  SetRegView 64
   DeleteRegKey HKCR "${PRODUCT_CTX_MENU}"
   DeleteRegKey HKCR "${PRODUCT_CTX_DIR}"
+  DeleteRegKey HKCR "${PRODUCT_CTX_BG}"
   DeleteRegKey HKCR ".zip\shell\ZRay"
   DeleteRegKey HKCR ".7z\shell\ZRay"
   DeleteRegKey HKCR ".rar\shell\ZRay"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayPulse"
 
   ; --- Shortcuts ----------------------------------------------------------
   Delete "$DESKTOP\Z-Ray.lnk"
@@ -175,17 +194,25 @@ Section "Uninstall"
 
   ; --- Registry -----------------------------------------------------------
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayShield"
-  SetRegView 64
   DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
-  SetRegView 32
-  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
-  DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
   DeleteRegKey HKLM "Software\ZRay"
 
-  ; --- Files --------------------------------------------------------------
-  Delete "$INSTDIR\${PRODUCT_EXE}"
-  Delete "$INSTDIR\zray.ico"
-  Delete "$INSTDIR\uninstall.exe"
+  ; --- Legacy 32-bit-view cleanup (old builds wrote WOW6432Node copies) ---
+  SetRegView 32
+  DeleteRegKey HKCR "${PRODUCT_CTX_MENU}"
+  DeleteRegKey HKCR "${PRODUCT_CTX_DIR}"
+  DeleteRegKey HKCR "${PRODUCT_CTX_BG}"
+  DeleteRegKey HKCR ".zip\shell\ZRay"
+  DeleteRegKey HKCR ".7z\shell\ZRay"
+  DeleteRegKey HKCR ".rar\shell\ZRay"
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
+  SetRegView 64
+
+  ; --- Files — /REBOOTOK so a just-killed process can't strand the exe ----
+  Delete /REBOOTOK "$INSTDIR\${PRODUCT_EXE}"
+  Delete /REBOOTOK "$INSTDIR\zray.ico"
+  Delete /REBOOTOK "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\ui"
   RMDir "$INSTDIR"
 SectionEnd

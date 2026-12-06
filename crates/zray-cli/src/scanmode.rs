@@ -75,11 +75,18 @@ struct JobData {
     threats_found: u64,
     notices_found: u64,
     clean_found: u64,
+    /// Files that could not be read (locked / access denied): counted and
+    /// summarized once at finish, never sprayed as per-file error lines.
+    skipped: u64,
     current_path: String,
     /// Explicit percent (smart) or scanned/total-based (all).
     percent: f64,
     findings: Vec<String>,
     outcome: Option<ScanOutcome>,
+    /// Last observable progress (stall watchdog): any stage/counter/path
+    /// update refreshes it; a job silent for STALL_SECS gets a clean
+    /// partial finish instead of hanging the dashboard forever.
+    last_tick: Option<Instant>,
 }
 
 pub struct ScanJob {
@@ -105,6 +112,7 @@ impl ScanJob {
             data: Mutex::new(JobData {
                 stage: "starting".into(),
                 running: true,
+                last_tick: Some(Instant::now()),
                 ..JobData::default()
             }),
         }
@@ -117,6 +125,7 @@ impl ScanJob {
     fn set_stage(&self, stage: &str) {
         let mut g = self.lock();
         g.stage = stage.to_string();
+        g.last_tick = Some(Instant::now());
     }
 
     fn note_finding(&self, line: String) {
@@ -124,12 +133,14 @@ impl ScanJob {
         if g.findings.len() < MAX_FINDINGS {
             g.findings.push(line);
         }
+        g.last_tick = Some(Instant::now());
     }
 
     /// Tally one scan report into progress counters.
     fn tally(&self, report: &ScanReport) {
         let mut g = self.lock();
         g.files_scanned += 1;
+        g.last_tick = Some(Instant::now());
         if report.served_from_cache {
             g.cache_hits += 1;
         }
@@ -187,6 +198,22 @@ impl ScanJob {
 
     fn finish(&self, json: serde_json::Value) -> ScanOutcome {
         let mut g = self.lock();
+        // Idempotent: the stall watchdog and the worker thread can both
+        // decide a job is done — the first outcome wins.
+        if !g.running {
+            if let Some(existing) = g.outcome.clone() {
+                return existing;
+            }
+        }
+        let skipped = g.skipped;
+        if skipped > 0 {
+            g.findings.insert(
+                0,
+                format!(
+                    "⚠ {skipped} file(s) skipped — locked or access denied by Windows (reported, not failures)"
+                ),
+            );
+        }
         let outcome = ScanOutcome {
             id: self.id,
             mode: self.mode.to_string(),
@@ -204,6 +231,42 @@ impl ScanJob {
         g.running = false;
         g.outcome = Some(outcome.clone());
         outcome
+    }
+
+    /// Watchdog: no observable progress for STALL_SECS ⇒ keep every result
+    /// scanned so far, record why it stopped, and end the job. The worker
+    /// thread may still be blocked inside a file read — when it eventually
+    /// returns, finish() is idempotent and the extras are dropped safely.
+    fn reap_if_stalled(&self) {
+        self.reap_if_stalled_after(Duration::from_secs(120));
+    }
+
+    /// Parameterized so tests can force a stall with `Duration::ZERO` —
+    /// never subtract from `Instant::now()` (fresh CI runners' clocks can
+    /// be younger than the subtracted duration, which panics on Windows).
+    fn reap_if_stalled_after(&self, stall: Duration) {
+        let stalled = {
+            let g = self.lock();
+            g.running && g.last_tick.map(|t| t.elapsed() >= stall).unwrap_or(false)
+        };
+        if !stalled {
+            return;
+        }
+        {
+            let mut g = self.lock();
+            if !g.running {
+                return;
+            }
+            g.findings.insert(
+                0,
+                "⚠ scan stalled on a file Windows would not release — partial results kept; the app keeps running".into(),
+            );
+        }
+        let _ = self.finish(serde_json::json!({
+            "mode": self.mode,
+            "stalled": true,
+            "reason": format!("no progress for {}s — locked or hung file", stall.as_secs()),
+        }));
     }
 }
 
@@ -238,10 +301,20 @@ fn active() -> &'static Mutex<Option<Arc<ScanJob>>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
 
-/// Live progress of the active job, if any.
+/// Live progress of the active job, if any. Also runs the stall watchdog:
+/// a job that stopped ticking for STALL_SECS (a file Windows refuses to
+/// release mid-read) is finished cleanly with its partial results instead
+/// of hanging the dashboard forever.
 pub fn progress() -> Option<ScanProgress> {
-    let g = active().lock().ok()?;
-    g.as_ref().map(|j| j.snapshot())
+    let job = {
+        let g = match active().lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        g.as_ref().cloned()
+    }?;
+    job.reap_if_stalled();
+    Some(job.snapshot())
 }
 
 /// Request cancellation of the active job. Returns `false` if none running.
@@ -438,6 +511,7 @@ fn index_files(root: &Path, job: &ScanJob, stage_label: &str, limit: usize) -> V
                 let mut g = job.lock();
                 g.stage = format!("{stage_label} ({} files)", out.len());
                 g.percent = 0.0;
+                g.last_tick = Some(Instant::now());
             }
             if out.len() >= limit {
                 job.note_finding(format!(
@@ -455,10 +529,18 @@ fn scan_one(job: &ScanJob, path: &Path) {
     {
         let mut g = job.lock();
         g.current_path = path.display().to_string();
+        g.last_tick = Some(Instant::now());
     }
     match zray_cache::scan_with_cache(path) {
         Ok(report) => job.tally(&report),
-        Err(e) => job.note_finding(format!("skip {} ({e})", path.display())),
+        Err(_) => {
+            // Locked / access-denied files are COUNTED, not shouted: one
+            // summary line at finish() reports them as skips (Malwarebytes
+            // style), instead of a wall of per-file "OS error" lines.
+            let mut g = job.lock();
+            g.skipped += 1;
+            g.last_tick = Some(Instant::now());
+        }
     }
 }
 
@@ -1319,6 +1401,74 @@ mod tests {
         );
         assert_eq!(outcome.exit_code, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stalled_job_is_reaped_with_partial_results() {
+        // A scan that stops ticking (hung/locked file) must end cleanly with
+        // its partial results — never stay "running" forever (the mid-scan
+        // freeze the user saw).
+        let _gate = crate::temp_gate::lock();
+        let job = ScanJob::new(1007, "all");
+        {
+            let mut g = job.lock();
+            g.files_scanned = 3;
+        }
+        // ZERO threshold: the job's fresh last_tick counts as stalled —
+        // no clock subtraction (panics on freshly booted Windows runners).
+        job.reap_if_stalled_after(Duration::ZERO);
+        let snap = job.snapshot();
+        assert!(!snap.running, "stalled job must not stay running");
+        assert_eq!(snap.files_scanned, 3, "partial results must be kept");
+        assert!(
+            snap.findings.iter().any(|f| f.contains("stalled")),
+            "stall reason must be visible: {:?}",
+            snap.findings
+        );
+        // Idempotent: reaping / finishing again changes nothing.
+        job.reap_if_stalled();
+        let out = job.finish(serde_json::json!({}));
+        assert_eq!(out.files_scanned, 3);
+        assert_eq!(
+            out.findings
+                .iter()
+                .filter(|f| f.contains("stalled"))
+                .count(),
+            1,
+            "stall note must not duplicate"
+        );
+    }
+
+    #[test]
+    fn fresh_job_is_not_reaped() {
+        let _gate = crate::temp_gate::lock();
+        let job = ScanJob::new(1009, "smart");
+        job.reap_if_stalled();
+        assert!(job.snapshot().running, "a ticking job must stay running");
+    }
+
+    #[test]
+    fn unreadable_files_are_summarized_not_sprayed() {
+        // One unscannable path → one skip counter; the per-file error never
+        // appears as a finding, and finish() reports a single summary line.
+        let _gate = crate::temp_gate::lock();
+        let job = ScanJob::new(1008, "smart");
+        scan_one(&job, Path::new("/zray/definitely/not/a/real/path"));
+        assert_eq!(job.lock().skipped, 1, "unreadable file must be counted");
+        assert!(
+            job.lock().findings.is_empty(),
+            "no per-file error spam: {:?}",
+            job.lock().findings
+        );
+        let out = job.finish(serde_json::json!({}));
+        assert_eq!(out.files_scanned, 0);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.contains("1 file(s) skipped") && f.contains("access denied")),
+            "single skip summary expected: {:?}",
+            out.findings
+        );
     }
 
     #[test]

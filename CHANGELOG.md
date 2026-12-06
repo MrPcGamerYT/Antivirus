@@ -2,6 +2,44 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.6.1 — Right-click menu appears, uninstall removes the exe, scans can't take the app down
+
+### "Scan with Z-Ray" context menu — was never being written
+- The binary registered menus with **relative keys** (`reg.exe ADD *\shell\ZRay`);
+  reg.exe rejects those, and the error was discarded (`let _ =`) — so the menu
+  never appeared. Now: full `HKCU\Software\Classes\…` paths, failures printed
+  instead of swallowed. Unit-tested on every platform.
+- NSIS wrote its copies into the **32-bit registry view**, where 64-bit Explorer
+  never looks. Installer and uninstaller now stay in `SetRegView 64`; legacy
+  WOW6432Node copies are cleaned on uninstall.
+- New: right-click empty space inside a folder → **Scan Folder Here** (`%V`).
+- A right-click with nothing scannable (locked or absent) now shows a **visible
+  result card** — never a silent no-op.
+
+### Uninstall actually removes the product
+- The uninstaller **kills zray.exe / electron.exe first** — a live process kept
+  its own image open, so "uninstall finished" left the exe on disk. After the
+  handles drop it deletes with `/REBOOTOK` as a last resort.
+
+### Scans can no longer take the app down
+- Removed `panic = "abort"`: it turned *any* thread panic into total process
+  death — the "scan freezes halfway, tray icon gone, UI dead" bug. With
+  unwinding, the scan pipeline's crash-proof wrapper works as designed: the
+  job ends with an error and the dashboard + tray stay alive.
+- Locked / access-denied files are **counted and summarized once**
+  (`N files skipped — locked or access denied`) instead of spraying per-file
+  "OS error" lines during the scan.
+- **Stall watchdog**: a job silent for 120 s (a file Windows refuses to
+  release) is finished cleanly with its partial results and a visible reason —
+  the dashboard can never hang mid-scan again.
+
+### Windows Security — Malwarebytes-style listing
+- `/api/wsc/status` now reports `zray_registered` (the Security Center
+  `Av_{…}` provider key), and the WSC tab shows it explicitly — it also no
+  longer mislabels the product (it matched only the exact string `Z-Ray AV`).
+- New **🔎 Open Windows Security** button (launches `windowsdefender:`) so the
+  official app can verify Z-Ray is listed in one click.
+
 ## v1.6.0 — Professional Notification UI, Working Tray Options, Zero Test Artifacts
 
 ### Notification cards (the exact issues in the screenshot)

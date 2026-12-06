@@ -133,29 +133,69 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
+/// Explorer context-menu registry writes: `(key, value_name, data)`.
+/// FULL hive paths — `reg.exe` rejects a bare `*\shell\ZRay` key (the old
+/// code discarded that error with `let _ =`, so no menu ever appeared).
+/// Platform-neutral so Linux CI unit-tests the exact keys/commands that
+/// Windows will receive.
+#[cfg(any(windows, test))]
+fn context_menu_writes(exe_s: &str) -> Vec<(String, String, String)> {
+    let quoted = format!("\"{exe_s}\"");
+    let icon = format!("{quoted},0");
+    let ctx_label = "\u{1F6E1}\u{FE0F} Scan with Z-Ray X-Ray";
+    let arch_label = "Scan Inside Archive with Z-Ray X-Ray";
+    let bg_label = "\u{1F6E1}\u{FE0F} Scan Folder Here with Z-Ray X-Ray";
+    let mut classes: Vec<(String, &'static str)> = vec![
+        (r"*\shell\ZRay".to_string(), ctx_label),
+        (r"Directory\shell\ZRay".to_string(), ctx_label),
+        (r"Directory\Background\shell\ZRay".to_string(), bg_label),
+    ];
+    for ext in ["zip", "7z", "rar", "tar", "tgz", "gz"] {
+        classes.push((format!(".{ext}\\shell\\ZRay"), arch_label));
+    }
+    let mut writes = Vec::new();
+    for (class, label) in &classes {
+        let key = format!(r"HKCU\Software\Classes\{class}");
+        // Folder-background clicks hand us the containing folder (%V),
+        // everything else the selected item (%1).
+        let target = if class.contains("Background") {
+            "%V"
+        } else {
+            "%1"
+        };
+        let cmd = format!("{quoted} scan --context-scan \"{target}\"");
+        writes.push((key.clone(), String::new(), (*label).to_string()));
+        writes.push((key.clone(), "Icon".to_string(), icon.clone()));
+        writes.push((format!("{key}\\command"), String::new(), cmd));
+    }
+    writes
+}
+
 #[cfg(windows)]
 fn windows_post_install(dir: &Path, installed_exe: &Path) -> Result<(), String> {
     let exe_s = installed_exe.display().to_string().replace('/', "\\");
     let quoted = format!("\"{exe_s}\"");
 
     // --- Explorer context menus (spec §3): files/folders + archives ------
-    let ctx_label = "\u{1F6E1}\u{FE0F} Scan with Z-Ray X-Ray";
-    let arch_label = "Scan Inside Archive with Z-Ray X-Ray";
-    let icon = format!("{quoted},0");
-    let mut classes: Vec<(String, &'static str)> = vec![
-        (r"*\shell\ZRay".to_string(), ctx_label),
-        (r"Directory\shell\ZRay".to_string(), ctx_label),
-    ];
-    for ext in ["zip", "7z", "rar", "tar", "tgz", "gz"] {
-        classes.push((format!(r".{ext}\shell\ZRay"), arch_label));
+    let mut menu_failures: Vec<String> = Vec::new();
+    for (key, value_name, data) in context_menu_writes(&exe_s) {
+        let res = if value_name.is_empty() {
+            reg(&["ADD", &key, "/ve", "/d", &data, "/f"])
+        } else {
+            reg(&["ADD", &key, "/v", &value_name, "/d", &data, "/f"])
+        };
+        if let Err(e) = res {
+            menu_failures.push(format!("{key}: {e}"));
+        }
     }
-    for (class, label) in &classes {
-        let _ = reg(&["ADD", class, "/ve", "/d", label, "/f"]);
-        let _ = reg(&["ADD", class, "/v", "Icon", "/d", &icon, "/f"]);
-        let cmd = format!("{quoted} scan --context-scan \"%1\"");
-        let _ = reg(&["ADD", &format!("{class}\\command"), "/ve", "/d", &cmd, "/f"]);
+    if menu_failures.is_empty() {
+        println!("✓ context menu: files, folders, folder background, archives");
+    } else {
+        println!(
+            "  note: some context-menu writes failed: {}",
+            menu_failures.join("; ")
+        );
     }
-    println!("✓ context menu: {ctx_label} + {arch_label} (files, folders, archives)");
 
     // --- Auto-start the Z-Pulse tray shield at logon ---------------------
     let tray_cmd = format!("{quoted} tray");
@@ -340,6 +380,11 @@ pub fn uninstall() -> Result<(), String> {
         let _ = reg(&["DELETE", r"HKCU\Software\Classes\*\shell\ZRay", "/f"]);
         let _ = reg(&[
             "DELETE",
+            r"HKCU\Software\Classes\Directory\Background\shell\ZRay",
+            "/f",
+        ]);
+        let _ = reg(&[
+            "DELETE",
             r"HKCU\Software\Classes\Directory\shell\ZRay",
             "/f",
         ]);
@@ -487,4 +532,62 @@ fn remove_user_path() -> Result<(), String> {
         &new_path,
         "/f",
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::context_menu_writes;
+
+    #[test]
+    fn menu_writes_use_full_hive_paths() {
+        // A bare relative key (`*\shell\ZRay`) is rejected by reg.exe —
+        // exactly the bug that left the right-click menu missing.
+        let writes = context_menu_writes(r"C:\Program Files\ZRay\zray.exe");
+        assert!(!writes.is_empty());
+        for (key, _, _) in &writes {
+            assert!(
+                key.starts_with(r"HKCU\Software\Classes\"),
+                "relative registry key would be rejected by reg.exe: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_targets_and_commands_are_correct() {
+        let writes = context_menu_writes(r"C:\ZRay\zray.exe");
+        // Folder-background entry scans the containing folder (%V)…
+        assert!(
+            writes.iter().any(
+                |(k, _, d)| k.contains(r"Directory\Background\shell\ZRay\command")
+                    && d.contains("%V")
+                    && d.contains("scan --context-scan")
+            ),
+            "background command wrong: {writes:?}"
+        );
+        // …selection entries scan the clicked item (%1).
+        assert!(
+            writes
+                .iter()
+                .any(|(k, _, d)| k.ends_with(r"*\shell\ZRay\command") && d.contains("%1")),
+            "file command wrong: {writes:?}"
+        );
+        assert!(
+            writes
+                .iter()
+                .any(|(k, _, d)| k.contains(r"Directory\shell\ZRay\command") && d.contains("%1")),
+            "folder command wrong: {writes:?}"
+        );
+        // The executable is quoted so paths with spaces survive.
+        let file_cmd = &writes
+            .iter()
+            .find(|(k, _, _)| k.ends_with(r"*\shell\ZRay\command"))
+            .expect("file command entry")
+            .2;
+        assert!(file_cmd.starts_with('"'), "exe must be quoted: {file_cmd}");
+        assert!(file_cmd.contains(r#""C:\ZRay\zray.exe""#));
+        // Every menu class also writes an icon.
+        assert!(writes
+            .iter()
+            .any(|(k, v, _)| v == "Icon" && k.contains(r"*\shell\ZRay")));
+    }
 }

@@ -678,6 +678,34 @@ fn handle_connection(mut stream: TcpStream, state: &AppState) -> std::io::Result
                     ),
                 }
             }
+            ("POST", "/api/wsc/open") => {
+                // Launch the official Windows Security app so the user can
+                // see Z-Ray listed as their antivirus provider, Malwarebytes
+                // style.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let mut cmd = std::process::Command::new("cmd");
+                    cmd.args(["/C", "start", "", "windowsdefender:"]);
+                    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                    match cmd.spawn() {
+                        Ok(_) => respond_json(&mut stream, "200 OK", &json!({"ok": true})),
+                        Err(e) => respond_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({"ok": false, "error": e.to_string()}),
+                        ),
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    respond_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({"ok": false, "error": "Windows Security is Windows-only"}),
+                    );
+                }
+            }
             ("POST", "/api/wsc/exclude") => {
                 let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
                 let path = parsed.get("path").and_then(|p| p.as_str()).unwrap_or("");
@@ -1305,6 +1333,7 @@ color:var(--accent);margin-bottom:8px}
       <b id="wscLine" style="color:var(--ok)">—</b>
       <span class="sp"></span>
       <button class="mini" onclick="loadWsc()">↻ Refresh</button>
+      <button class="mini" onclick="openWinSec()">🔎 Open Windows Security</button>
     </div>
     <div class="sub" id="wscDetail" style="margin-top:4px">—</div>
     <div class="row" style="margin-top:8px">
@@ -1602,13 +1631,14 @@ async function loadWsc(){
     if(d.error)line+=' · '+d.error;
   }
   line+=s.amsi_ok?' · 🟢 AMSI provider ready':' · AMSI: n/a';
+  line+=s.zray_registered?' · ✅ Z-Ray registered in Windows Security':' · ⚠ Z-Ray not registered in Windows Security'+(s.simulated?' (simulated on this OS)':' — run Setup as Administrator');
   if(s.simulated)line='🟡 simulated (non-Windows) — '+line;
   $('wscDetail').textContent=line;
   const avs=(s.av_products||[]).map(p=>{
     const hex='0x'+((p.product_state>>>0).toString(16));
     const on=(p.product_state&0x1000)!==0,defs=(p.product_state&1)===0;
     let txt=hex+' · '+(on?'running':'disabled')+' · '+(defs?'definitions current':'definitions out of date');
-    if(p.display_name==='Z-Ray AV')txt+=' · Z-Ray provider active';
+    if(/^Z-Ray/i.test(p.display_name||''))txt+=' · Z-Ray provider active — listed in Windows Security';
     return '<div class="row" style="padding:3px 0">🛡️ <b>'+esc(p.display_name)+'</b><span class="sp"></span><span class="mono sub">'+esc(txt)+'</span></div>';
   }).join('');
   $('wscAvs').innerHTML=avs||'<span class="sub">no antivirus products reported</span>';
@@ -1627,6 +1657,10 @@ async function setWscMode(m){
   const r=await jpost('/api/wsc/mode',{mode:m});
   if(r&&r.error)alert(r.error);
   loadWsc();
+}
+async function openWinSec(){
+  const r=await jpost('/api/wsc/open',{});
+  if(r&&r.error)alert(r.error);
 }
 async function wscExclude(){
   const input=$('wscPath');const path=(input.value||'').trim();
