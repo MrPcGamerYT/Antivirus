@@ -93,10 +93,15 @@ jobs:
           # Self-contained frameless Chromium window — the first-choice UI
           # engine (no WebView2 runtime, no installed browser required).
           set -euo pipefail
+          trap 'ec=$?; echo "::error::electron step failed rc=$ec at: $BASH_COMMAND"' ERR
           cd ui
           if ! npm ci --no-audit --no-fund > /tmp/npmci.log 2>&1; then
             echo "::error::ui npm ci failed — $(tail -n 12 /tmp/npmci.log | tr '\n' ' ')"
             cat /tmp/npmci.log
+            exit 1
+          fi
+          if ! test -d node_modules/electron/dist; then
+            echo "::error::electron/dist missing — electron pkg: $(ls node_modules/electron 2>&1 | tr '\n' ',') path.txt: $(cat node_modules/electron/path.txt 2>/dev/null || echo none)"
             exit 1
           fi
           stage="../dist/ui"
