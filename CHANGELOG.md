@@ -2,6 +2,35 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.6.2 — Notification buttons can't be white anymore, sync actually elevates, scans ACT on detections
+
+### Notification action buttons — rebuilt so white boxes are impossible
+- The popup's buttons were child owner-draw controls whose `WM_DRAWITEM`
+  often never painted — leaving the blank white boxes you kept seeing.
+  They are now drawn **inside the card's own double-buffered paint pass**
+  (same pass as every other card element) and clicks are hit-tested on the
+  card itself. There is no owner-draw path left to fail.
+- Hover highlight included; record/close behavior unchanged.
+
+### Windows Security sync now works from a normal (non-admin) session
+- `Add-MpPreference` / `Set-MpPreference` require Administrator — the old
+  code just failed and the sync stayed broken. Every user-initiated sync
+  (Allow/Trust, exclusion Sync button, mode switch) now **retries through a
+  real UAC prompt**; decline, timeout (60 s) and errors all surface with
+  explicit text — never a silent no-op.
+- Automatic registration (install/shield startup) never pops UAC.
+
+### Scans ACT on what they detect
+- **Confirmed threats (Malicious / Suspicious-packed) are moved into the
+  quarantine vault immediately** during Smart Scan, All Scan, and the
+  persistence stage — detection without action is not protection. Restorable
+  from the Vault tab as always.
+- New live **quarantined** counter on both scan panels + a finish summary
+  ("N threat(s) moved to the quarantine vault automatically").
+- A threat that *can't* be quarantined (locked/in use) is counted and shown
+  as a visible `⚠ threat left in place` finding — never silent.
+- Z-Ray's own binary and vault contents are never quarantined.
+
 ## v1.6.1 — Right-click menu appears, uninstall removes the exe, scans can't take the app down
 
 ### "Scan with Z-Ray" context menu — was never being written

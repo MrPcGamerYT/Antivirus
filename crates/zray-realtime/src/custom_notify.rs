@@ -635,20 +635,6 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    /// Win32 `DRAWITEMSTRUCT` (owner-drawn buttons).
-    #[repr(C)]
-    struct DrawItemStruct {
-        ctl_type: u32,
-        ctl_id: u32,
-        item_id: u32,
-        item_action: u32,
-        item_state: u32,
-        hwnd_item: isize,
-        hdc: isize,
-        rc_item: RectW,
-        item_data: usize,
-    }
-
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct RectW {
@@ -736,6 +722,7 @@ mod win {
         ) -> i32;
         fn GetWindowRect(hwnd: isize, rect: *mut RectW) -> i32;
         fn GetCursorPos(pt: *mut PointW) -> i32;
+        fn ScreenToClient(hwnd: isize, pt: *mut PointW) -> i32;
         fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, winini: u32) -> i32;
         fn GetMessageW(msg: *mut MsgW, hwnd: isize, min: u32, max: u32) -> i32;
         fn TranslateMessage(msg: *const MsgW) -> i32;
@@ -829,12 +816,10 @@ mod win {
     const WM_DESTROY: u32 = 0x0002;
     const WM_PAINT: u32 = 0x000F;
     const WM_TIMER: u32 = 0x0113;
-    const WM_COMMAND: u32 = 0x0111;
-    const WM_DRAWITEM: u32 = 0x002B;
     const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONUP: u32 = 0x0202;
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_CHILD: u32 = 0x4000_0000;
     const WS_EX_TOPMOST: u32 = 0x0000_0008;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
     const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -852,10 +837,6 @@ mod win {
     const DT_EDITCONTROL: u32 = 0x00002000;
     const DT_END_ELLIPSIS: u32 = 0x00008000;
     const DT_NOPREFIX: u32 = 0x00000800;
-    const ODT_BUTTON: u32 = 3; // Win32: ODT_BUTTON=3 (1 is ODT_LISTBOX)
-    const ODA_DRAWITEM: u32 = 1;
-    const ODS_SELECTED: u32 = 0x0001;
-    const BS_OWNERDRAW: u32 = 0x0000_000B;
     const TRANSPARENT: i32 = 1;
     const PS_SOLID: i32 = 0;
     const NULL_BRUSH: i32 = 5;
@@ -869,7 +850,6 @@ mod win {
     const IDC_ARROW: *const u16 = 32512 as *const u16;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_ROUND: u32 = 2;
-    const BUTTON_BASE: usize = 1000;
     // Dashboard design tokens (gui.rs :root) — the toast must match the app.
     const COLOR_BG: u32 = rgb(0x07, 0x0A, 0x12); // --bg     #070A12
     const COLOR_BOX: u32 = rgb(0x0C, 0x12, 0x20); // --panel  #0C1220
@@ -900,16 +880,6 @@ mod win {
         rgb(r, g, b)
     }
 
-    /// Accent of the card that owns a given action (pressed-button border).
-    fn hex_accent_from_action(_action: CardAction, hwnd: isize) -> u32 {
-        let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .iter()
-            .find(|(h, _)| *h == hwnd)
-            .map(|(_, c)| hex_accent(&c.spec))
-            .unwrap_or(rgb(0x00, 0xF5, 0xD4))
-    }
-
     /// Live windows (for stacking) + per-window state.
     struct WinCard {
         spec: CardSpec,
@@ -918,6 +888,12 @@ mod win {
         font_body: isize,
         font_small: isize,
         hovered: bool,
+        /// Button rectangles in client space — drawn by `paint_card` in the
+        /// card's own double-buffered pass (child owner-draw controls left
+        /// white boxes whenever WM_DRAWITEM didn't paint them).
+        btn_rects: Vec<RectW>,
+        /// Index of the button under the cursor (hover highlight).
+        hover_btn: Option<usize>,
     }
 
     static CLASS_OK: AtomicBool = AtomicBool::new(false);
@@ -958,6 +934,20 @@ mod win {
                         card.hovered = inside;
                         card.anim.set_hover(inside);
                     }
+                    // Which action button is under the cursor? (hover style)
+                    let mut hover_btn = None;
+                    if inside {
+                        let mut cpt = pt;
+                        if ScreenToClient(hwnd, &mut cpt) != 0 {
+                            hover_btn = card.btn_rects.iter().position(|r| {
+                                cpt.x >= r.left
+                                    && cpt.x < r.right
+                                    && cpt.y >= r.top
+                                    && cpt.y < r.bottom
+                            });
+                        }
+                    }
+                    card.hover_btn = hover_btn;
                     let alive = card.anim.tick(TICK_MS);
                     let alpha = card.anim.alpha();
                     let slide = card.anim.slide_px();
@@ -1012,120 +1002,31 @@ mod win {
                     0
                 }
                 WM_MOUSEMOVE => 0, // hover is polled in WM_TIMER (WS_EX_NOACTIVATE)
-                WM_DRAWITEM => {
-                    if l == 0 {
-                        return DefWindowProcW(hwnd, msg, w, l);
-                    }
-                    let di = &*(l as *const DrawItemStruct);
-                    if di.ctl_type != ODT_BUTTON
-                        || di.item_action != ODA_DRAWITEM
-                        || di.ctl_id < BUTTON_BASE as u32
-                    {
-                        return DefWindowProcW(hwnd, msg, w, l);
-                    }
-                    let idx = (di.ctl_id - BUTTON_BASE as u32) as usize;
-                    // Resolve the action → dashboard button variant.
-                    let action = {
-                        let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
-                        guard
-                            .iter()
-                            .find(|(h, _)| *h == hwnd)
-                            .and_then(|(_, c)| c.spec.buttons.get(idx))
-                            .map(|b| b.action)
-                    };
-                    let Some(action) = action else {
-                        return DefWindowProcW(hwnd, msg, w, l);
-                    };
-                    let (bg, bd, tx) = match action {
-                        CardAction::Quarantine | CardAction::Shred | CardAction::AbortInstaller => {
-                            (BTN_DANGER_BG, BTN_DANGER_BD, BTN_DANGER_TX)
-                        }
-                        CardAction::AllowWhitelist
-                        | CardAction::AllowInstall
-                        | CardAction::TrustOptimizer
-                        | CardAction::RestoreAllow => {
-                            (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX)
-                        }
-                        _ => (BTN_GHOST_BG, BTN_GHOST_BD, BTN_GHOST_TX),
-                    };
-                    let selected = (di.item_state & ODS_SELECTED) != 0;
-                    let (fill, border, text) = if selected {
-                        let accent = hex_accent_from_action(action, hwnd);
-                        (bg, accent, COLOR_WHITE)
-                    } else {
-                        (bg, bd, tx)
-                    };
-                    {
-                        let hdc = di.hdc;
-                        let rc = di.rc_item;
-                        let brush = CreateSolidBrush(fill);
-                        let pen = CreatePen(PS_SOLID, 2, border);
-                        let old_brush = SelectObject(hdc, brush);
-                        let old_pen = SelectObject(hdc, pen);
-                        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
-                        SelectObject(hdc, old_pen);
-                        SelectObject(hdc, old_brush);
-                        DeleteObject(pen);
-                        DeleteObject(brush);
-                        // Label
-                        let card_label = {
-                            let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
-                            guard
-                                .iter()
-                                .find(|(h, _)| *h == hwnd)
-                                .and_then(|(_, c)| c.spec.buttons.get(idx))
-                                .map(|b| wide(b.label))
-                                .unwrap_or_default()
-                        };
-                        SetBkMode(hdc, TRANSPARENT);
-                        SetTextColor(hdc, text);
-                        // Small font keeps every label inside the button box.
-                        let font = {
-                            let guard = cards().lock().unwrap_or_else(|e| e.into_inner());
-                            guard
-                                .iter()
-                                .find(|(h, _)| *h == hwnd)
-                                .map(|(_, c)| c.font_small)
-                                .unwrap_or(0)
-                        };
-                        if font != 0 {
-                            SelectObject(hdc, font);
-                        }
-                        let mut tr = RectW {
-                            left: rc.left + 4,
-                            top: rc.top,
-                            right: rc.right - 4,
-                            bottom: rc.bottom,
-                        };
-                        DrawTextW(
-                            hdc,
-                            card_label.as_ptr(),
-                            -1,
-                            &mut tr,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                        );
-                        if font != 0 {
-                            SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
-                        }
-                    }
-                    1
-                }
-                WM_COMMAND => {
-                    let id = w & 0xFFFF;
-                    if id >= BUTTON_BASE {
-                        let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) {
-                            let card = guard.remove(pos).1;
-                            let idx = id - BUTTON_BASE;
-                            if let Some(btn) = card.spec.buttons.get(idx) {
-                                record(btn.action, &card.spec.context);
-                            }
-                            drop(guard);
-                            DestroyWindow(hwnd);
-                        }
+                WM_LBUTTONUP => {
+                    // Buttons are painted by paint_card itself (no child
+                    // owner-draw controls): hit-test the click against the
+                    // stored rects, then the same record+close flow the old
+                    // WM_COMMAND path had. This kills the entire class of
+                    // "action button renders as a blank white box" bugs.
+                    let px = (l & 0xFFFF) as i32;
+                    let py = ((l >> 16) & 0xFFFF) as i32;
+                    let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) else {
                         return 0;
+                    };
+                    let hit = guard[pos].1.btn_rects.iter().position(|r| {
+                        px >= r.left && px < r.right && py >= r.top && py < r.bottom
+                    });
+                    let Some(idx) = hit else {
+                        return 0;
+                    };
+                    let card = guard.remove(pos).1;
+                    if let Some(btn) = card.spec.buttons.get(idx) {
+                        record(btn.action, &card.spec.context);
                     }
-                    DefWindowProcW(hwnd, msg, w, l)
+                    drop(guard);
+                    DestroyWindow(hwnd);
+                    0
                 }
                 WM_DESTROY => {
                     let mut guard = cards().lock().unwrap_or_else(|e| e.into_inner());
@@ -1338,6 +1239,24 @@ mod win {
                 wide("Segoe UI").as_ptr(),
             );
 
+            // Button layout (client space) — painted by paint_card, never
+            // as child controls (owner-draw children showed as white boxes).
+            let btn_h = 26i32;
+            let btn_w = 98i32;
+            let mut btn_rects = Vec::new();
+            {
+                let mut bx = 14i32;
+                let by = rect.h - btn_h - 18;
+                for _ in spec.buttons.iter() {
+                    btn_rects.push(RectW {
+                        left: bx,
+                        top: by,
+                        right: bx + btn_w,
+                        bottom: by + btn_h,
+                    });
+                    bx += btn_w + 8;
+                }
+            }
             let card = WinCard {
                 spec,
                 anim: CardAnimator::new(hold),
@@ -1345,43 +1264,13 @@ mod win {
                 font_body,
                 font_small,
                 hovered: false,
+                btn_rects,
+                hover_btn: None,
             };
             cards()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push((hwnd, card));
-
-            // Child BUTTON controls (BS_PUSHBUTTON, flat-ish).
-            let buttons = cards()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .find(|(h, _)| *h == hwnd)
-                .map(|(_, c)| c.spec.buttons.clone())
-                .unwrap_or_default();
-            let btn_h = 26i32;
-            let btn_w = 98i32;
-            let mut bx = 14i32;
-            let by = rect.h - btn_h - 18;
-            for (i, b) in buttons.iter().enumerate() {
-                let label = wide(b.label);
-                let name = wide("BUTTON");
-                CreateWindowExW(
-                    0,
-                    name.as_ptr(),
-                    label.as_ptr(),
-                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-                    bx,
-                    by,
-                    btn_w,
-                    btn_h,
-                    hwnd,
-                    (BUTTON_BASE + i) as isize,
-                    GetModuleHandleW(std::ptr::null()),
-                    std::ptr::null_mut(),
-                );
-                bx += btn_w + 8;
-            }
 
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(hwnd, 1, TICK_MS, 0);
@@ -1546,6 +1435,64 @@ mod win {
             DrawTextW(hdc, wm.as_ptr(), -1, &mut wm_rect, DT_LEFT | DT_NOPREFIX);
             // Best-effort DC cleanup: re-select the default stock font.
             SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
+
+            // Action buttons — drawn in THIS double-buffered pass, same as
+            // every other card element. (They used to be child owner-draw
+            // BUTTON controls whose WM_DRAWITEM often didn't paint, leaving
+            // blank white boxes.)
+            for (i, rect) in card.btn_rects.iter().enumerate() {
+                let Some(btn) = card.spec.buttons.get(i) else {
+                    continue;
+                };
+                let (bg, bd, tx) = match btn.action {
+                    CardAction::Quarantine | CardAction::Shred | CardAction::AbortInstaller => {
+                        (BTN_DANGER_BG, BTN_DANGER_BD, BTN_DANGER_TX)
+                    }
+                    CardAction::AllowWhitelist
+                    | CardAction::AllowInstall
+                    | CardAction::TrustOptimizer
+                    | CardAction::RestoreAllow => {
+                        (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX)
+                    }
+                    _ => (BTN_GHOST_BG, BTN_GHOST_BD, BTN_GHOST_TX),
+                };
+                let (fill, border, text) = if card.hover_btn == Some(i) {
+                    (bg, hex_accent(&card.spec), COLOR_WHITE)
+                } else {
+                    (bg, bd, tx)
+                };
+                let brush = CreateSolidBrush(fill);
+                let pen = CreatePen(PS_SOLID, 2, border);
+                let old_brush = SelectObject(hdc, brush);
+                let old_pen = SelectObject(hdc, pen);
+                RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 8, 8);
+                SelectObject(hdc, old_pen);
+                SelectObject(hdc, old_brush);
+                DeleteObject(pen);
+                DeleteObject(brush);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, text);
+                if card.font_small != 0 {
+                    SelectObject(hdc, card.font_small);
+                }
+                let mut tr = RectW {
+                    left: rect.left + 4,
+                    top: rect.top,
+                    right: rect.right - 4,
+                    bottom: rect.bottom,
+                };
+                let label = wide(btn.label);
+                DrawTextW(
+                    hdc,
+                    label.as_ptr(),
+                    -1,
+                    &mut tr,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                if card.font_small != 0 {
+                    SelectObject(hdc, GetStockObject(17 /*SYSTEM_FONT*/));
+                }
+            }
 
             // Hover-pause progress bar along the bottom edge.
             // Inset the bar so it stays inside the card's rounded corners
