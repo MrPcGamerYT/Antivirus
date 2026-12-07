@@ -895,9 +895,7 @@ fn powershell_elevated(command: &str) -> Result<String, String> {
                     let _ = child.kill();
                     let _ = std::fs::remove_file(&script_path);
                     let _ = std::fs::remove_file(&res);
-                    return Err(
-                        "timed out waiting for the Administrator (UAC) prompt".to_string()
-                    );
+                    return Err("timed out waiting for the Administrator (UAC) prompt".to_string());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
@@ -1056,10 +1054,11 @@ fn mode_apply_note(mode: SyncMode) -> String {
             Err(e) => format!("mode saved; Defender re-enable failed: {e}"),
         },
         (SyncMode::CoexistenceMode, false) => match apply_realtime(false) {
-            Ok(()) => "Defender real-time re-enabled — coexistence active (approved via UAC)"
-                .to_string(),
+            Ok(()) => {
+                "Defender real-time re-enabled — coexistence active (approved via UAC)".to_string()
+            }
             Err(e) => format!("mode saved; Defender re-enable needs Administrator: {e}"),
-        }
+        },
     }
 }
 

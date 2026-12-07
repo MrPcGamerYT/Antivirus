@@ -1014,9 +1014,10 @@ mod win {
                     let Some(pos) = guard.iter().position(|(h, _)| *h == hwnd) else {
                         return 0;
                     };
-                    let hit = guard[pos].1.btn_rects.iter().position(|r| {
-                        px >= r.left && px < r.right && py >= r.top && py < r.bottom
-                    });
+                    let hit =
+                        guard[pos].1.btn_rects.iter().position(|r| {
+                            px >= r.left && px < r.right && py >= r.top && py < r.bottom
+                        });
                     let Some(idx) = hit else {
                         return 0;
                     };
@@ -1451,9 +1452,7 @@ mod win {
                     CardAction::AllowWhitelist
                     | CardAction::AllowInstall
                     | CardAction::TrustOptimizer
-                    | CardAction::RestoreAllow => {
-                        (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX)
-                    }
+                    | CardAction::RestoreAllow => (BTN_PRIMARY_BG, BTN_PRIMARY_BD, BTN_PRIMARY_TX),
                     _ => (BTN_GHOST_BG, BTN_GHOST_BD, BTN_GHOST_TX),
                 };
                 let (fill, border, text) = if card.hover_btn == Some(i) {

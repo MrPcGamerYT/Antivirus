@@ -329,6 +329,9 @@ mod tests {
         text.push(' ');
         text.push_str("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5");
         let cands = extract_base64_candidates(&text);
-        assert!(!cands.is_empty(), "token must still be extracted: {cands:?}");
+        assert!(
+            !cands.is_empty(),
+            "token must still be extracted: {cands:?}"
+        );
     }
 }
