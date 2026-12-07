@@ -515,7 +515,10 @@ mod windows_impl {
         // Remove the real layout AND the obsolete single-key layout, from
         // both registry views (idempotent: 2 = not found).
         let mut worst: i32 = 0;
-        for key in [super::av_provider_registry_key(), super::av_provider_legacy_key()] {
+        for key in [
+            super::av_provider_registry_key(),
+            super::av_provider_legacy_key(),
+        ] {
             let wk = wide(&key);
             for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
                 let del = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wk.as_ptr(), view, 0) };
