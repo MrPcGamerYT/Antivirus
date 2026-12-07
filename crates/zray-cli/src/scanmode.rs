@@ -35,6 +35,10 @@ pub struct ScanProgress {
     pub cache_hits: u64,
     pub threats_found: u64,
     pub notices_found: u64,
+    /// Threats already moved into the quarantine vault during this scan.
+    pub quarantined: u64,
+    /// Threats left in place because the vault move failed (visible).
+    pub quarantine_failed: u64,
     pub current_path: String,
     /// 0–100 (indexing phase of `all` reports 0).
     pub percent: f64,
@@ -54,6 +58,10 @@ pub struct ScanOutcome {
     pub threats_found: u64,
     pub notices_found: u64,
     pub clean_found: u64,
+    /// Threats moved into the quarantine vault during this scan.
+    pub quarantined: u64,
+    /// Threats left in place because the vault move failed.
+    pub quarantine_failed: u64,
     pub elapsed_secs: f64,
     pub findings: Vec<String>,
     pub exit_code: i32,
@@ -78,6 +86,11 @@ struct JobData {
     /// Files that could not be read (locked / access denied): counted and
     /// summarized once at finish, never sprayed as per-file error lines.
     skipped: u64,
+    /// Confirmed threats moved into the quarantine vault during the scan.
+    quarantined: u64,
+    /// Threats that could NOT be quarantined (locked/in use) — each one
+    /// also gets a visible finding line.
+    quarantine_failed: u64,
     current_path: String,
     /// Explicit percent (smart) or scanned/total-based (all).
     percent: f64,
@@ -189,6 +202,8 @@ impl ScanJob {
             cache_hits: g.cache_hits,
             threats_found: g.threats_found,
             notices_found: g.notices_found,
+            quarantined: g.quarantined,
+            quarantine_failed: g.quarantine_failed,
             current_path: g.current_path.clone(),
             percent: g.percent.clamp(0.0, 100.0),
             elapsed_secs: elapsed,
@@ -214,6 +229,15 @@ impl ScanJob {
                 ),
             );
         }
+        let quarantined = g.quarantined;
+        if quarantined > 0 {
+            g.findings.insert(
+                0,
+                format!(
+                    "🛡 {quarantined} threat(s) moved to the quarantine vault automatically — restore any of them from the Vault tab"
+                ),
+            );
+        }
         let outcome = ScanOutcome {
             id: self.id,
             mode: self.mode.to_string(),
@@ -223,6 +247,8 @@ impl ScanJob {
             threats_found: g.threats_found,
             notices_found: g.notices_found,
             clean_found: g.clean_found,
+            quarantined: g.quarantined,
+            quarantine_failed: g.quarantine_failed,
             elapsed_secs: self.started.elapsed().as_secs_f64(),
             findings: g.findings.clone(),
             exit_code: if g.threats_found > 0 { 1 } else { 0 },
@@ -525,6 +551,40 @@ fn index_files(root: &Path, job: &ScanJob, stage_label: &str, limit: usize) -> V
     out
 }
 
+/// Act on a confirmed detection: move the file into the quarantine vault
+/// immediately (detection without action is not protection). Notices stay
+/// informational; Z-Ray's own binary and vault contents are never touched.
+/// Failures are counted AND shown as a finding — never silent.
+fn act_on_threat(job: &ScanJob, path: &Path, report: &zray_engine::report::ScanReport) {
+    if !matches!(
+        report.verdict,
+        ThreatVerdict::MaliciousThreat | ThreatVerdict::SuspiciousPacked
+    ) || is_self_image(path)
+        || zray_realtime::process::is_vault_path(path)
+        || !path.is_file()
+    {
+        return;
+    }
+    match zray_vault::isolate_file(path, report) {
+        Ok(_id) => {
+            let mut g = job.lock();
+            g.quarantined += 1;
+            g.last_tick = Some(Instant::now());
+        }
+        Err(e) => {
+            {
+                let mut g = job.lock();
+                g.quarantine_failed += 1;
+                g.last_tick = Some(Instant::now());
+            }
+            job.note_finding(format!(
+                "⚠ threat left in place (could not quarantine): {} — {e}",
+                path.display()
+            ));
+        }
+    }
+}
+
 fn scan_one(job: &ScanJob, path: &Path) {
     {
         let mut g = job.lock();
@@ -532,7 +592,10 @@ fn scan_one(job: &ScanJob, path: &Path) {
         g.last_tick = Some(Instant::now());
     }
     match zray_cache::scan_with_cache(path) {
-        Ok(report) => job.tally(&report),
+        Ok(report) => {
+            job.tally(&report);
+            act_on_threat(job, path, &report);
+        }
         Err(_) => {
             // Locked / access-denied files are COUNTED, not shouted: one
             // summary line at finish() reports them as skips (Malwarebytes
@@ -637,6 +700,9 @@ impl ScanJob {
                 match report {
                     Some(r) => {
                         self.tally(&r);
+                        if let Some(p) = &item.path {
+                            act_on_threat(self, p, &r);
+                        }
                         if r.verdict != ThreatVerdict::Clean
                             && r.verdict != ThreatVerdict::CleanOpenSource
                         {
@@ -1469,6 +1535,68 @@ mod tests {
             "single skip summary expected: {:?}",
             out.findings
         );
+    }
+
+    #[test]
+    fn detected_threats_are_auto_quarantined() {
+        // Detection without action is the bug the user reported: a scan
+        // that flags a threat must MOVE it into the vault, live.
+        let _gate = crate::temp_gate::lock();
+        let vault = std::env::temp_dir().join(format!("zray-qvault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::env::set_var("ZRAY_VAULT_DIR", &vault);
+        let dir = std::env::temp_dir().join(format!("zray-qscan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let eicar = dir.join("eicar.com");
+        // The industry-standard EICAR test string — must be flagged.
+        std::fs::write(
+            &eicar,
+            b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
+        )
+        .unwrap();
+
+        let job = ScanJob::new(1011, "all");
+        scan_one(&job, &eicar);
+        {
+            let g = job.lock();
+            assert_eq!(
+                g.threats_found, 1,
+                "EICAR must be detected: {:?}",
+                g.findings
+            );
+            assert_eq!(
+                g.quarantined, 1,
+                "detected threat must be quarantined: {:?}",
+                g.findings
+            );
+            assert_eq!(g.quarantine_failed, 0);
+        }
+        assert!(
+            !eicar.exists(),
+            "threat file must be MOVED into the vault, not left on disk"
+        );
+        let items = zray_vault::list_quarantined().expect("vault must list");
+        assert!(
+            items.iter().any(|i| i.original_path == eicar),
+            "vault must hold the quarantined file: {items:?}"
+        );
+        let out = job.finish(serde_json::json!({}));
+        assert_eq!(out.quarantined, 1);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.contains("quarantine vault automatically")),
+            "finish must announce the quarantine: {:?}",
+            out.findings
+        );
+
+        for it in items {
+            let _ = zray_vault::purge_file(&it.quarantine_id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&vault);
+        std::env::remove_var("ZRAY_VAULT_DIR");
     }
 
     #[test]

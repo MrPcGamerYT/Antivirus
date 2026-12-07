@@ -1220,6 +1220,7 @@ color:var(--accent);margin-bottom:8px}
       <div class="stat"><b class="js-fps">0/s</b><span>files per second</span></div>
       <div class="stat"><b class="js-cache">0</b><span>cache hits (47µs skips)</span></div>
       <div class="stat"><b class="js-threats">0</b><span>threats</span></div>
+      <div class="stat"><b class="js-quar">0</b><span>quarantined</span></div>
       <div class="stat"><b class="js-notices">0</b><span>notices</span></div>
       <div class="stat"><b class="js-elapsed">0s</b><span>elapsed</span></div>
     </div>
@@ -1245,6 +1246,7 @@ color:var(--accent);margin-bottom:8px}
       <div class="stat"><b class="js-fps">0/s</b><span>files per second</span></div>
       <div class="stat"><b class="js-cache">0</b><span>cache hits</span></div>
       <div class="stat"><b class="js-threats">0</b><span>threats</span></div>
+      <div class="stat"><b class="js-quar">0</b><span>quarantined</span></div>
       <div class="stat"><b class="js-notices">0</b><span>notices</span></div>
       <div class="stat"><b class="js-elapsed">0s</b><span>elapsed</span></div>
     </div>
@@ -1524,6 +1526,7 @@ function renderProgress(p){
   document.querySelectorAll('.js-fps').forEach(e=>e.textContent=Math.round(p.files_per_sec)+'/s');
   document.querySelectorAll('.js-cache').forEach(e=>e.textContent=p.cache_hits);
   document.querySelectorAll('.js-threats').forEach(e=>e.textContent=p.threats_found);
+  document.querySelectorAll('.js-quar').forEach(e=>e.textContent=p.quarantined||0);
   document.querySelectorAll('.js-notices').forEach(e=>e.textContent=p.notices_found);
   document.querySelectorAll('.js-elapsed').forEach(e=>e.textContent=p.elapsed_secs.toFixed(1)+'s');
   document.querySelectorAll('.js-bar').forEach(e=>e.style.width=p.percent.toFixed(1)+'%');

@@ -240,7 +240,13 @@ fn extract_base64_candidates(text: &str) -> Vec<String> {
             if len >= 24 && len % 4 <= 3 {
                 let token = &text[start..i];
                 // Must look like Base64 (mix of upper/lower/digits or padding, or preceded by -enc/FromBase64)
-                let prefix_start = start.saturating_sub(40);
+                let mut prefix_start = start.saturating_sub(40);
+                // `start - 40` can land mid-UTF-8-char — slicing there PANICS
+                // (this crashed scans on real-world JS files: "byte index …
+                // is not a char boundary"). Walk back to a boundary first.
+                while prefix_start > 0 && !text.is_char_boundary(prefix_start) {
+                    prefix_start -= 1;
+                }
                 let prefix = text[prefix_start..start].to_ascii_lowercase();
                 let explicit_b64 =
                     prefix.contains("-e") || prefix.contains("base64") || prefix.contains("atob");
@@ -308,4 +314,24 @@ fn is_mostly_printable(s: &str) -> bool {
         .filter(|&c| c.is_ascii_graphic() || c.is_ascii_whitespace())
         .count();
     printable * 10 >= total * 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_base64_candidates;
+
+    #[test]
+    fn base64_prefix_slice_never_panics_on_multibyte_text() {
+        // Regression: `start - 40` landed mid-UTF-8-char when scanning
+        // real-world JS (undici-fetch) and panicked the scan thread —
+        // "byte index … is not a char boundary".
+        let mut text = "é中🙂".repeat(40);
+        text.push(' ');
+        text.push_str("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5");
+        let cands = extract_base64_candidates(&text);
+        assert!(
+            !cands.is_empty(),
+            "token must still be extracted: {cands:?}"
+        );
+    }
 }

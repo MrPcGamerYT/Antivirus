@@ -22,7 +22,7 @@
 
 !define PRODUCT_NAME        "Z-Ray"
 !define PRODUCT_PUBLISHER   "Team Z-Lag"
-!define PRODUCT_VERSION     "1.6.1"
+!define PRODUCT_VERSION     "1.6.2"
 !define PRODUCT_EXE         "zray.exe"
 !define PRODUCT_UNINST_KEY  "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay"
 !define PRODUCT_CTX_MENU    "Software\Classes\*\shell\ZRay"

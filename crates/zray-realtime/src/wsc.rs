@@ -855,36 +855,120 @@ fn powershell(command: &str) -> Result<String, String> {
     }
 }
 
+/// Run a PowerShell statement **elevated** (UAC prompt). The elevated
+/// process writes `OK` or the error text to a result file; we wait up to
+/// 60 s for the user to answer the prompt. Every outcome is surfaced —
+/// decline, timeout and failure all come back as `Err`, never swallowed.
+#[cfg(windows)]
+fn powershell_elevated(command: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    let pid = std::process::id();
+    let res = std::env::temp_dir().join(format!("zray-wsc-elev-{pid}.txt"));
+    let script_path = std::env::temp_dir().join(format!("zray-wsc-elev-{pid}.ps1"));
+    let _ = std::fs::remove_file(&res);
+    let res_s = res.display().to_string();
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\ntry {{\n  {}\n  'OK' | Set-Content -LiteralPath {} -Encoding UTF8\n}} catch {{\n  $_.Exception.Message | Set-Content -LiteralPath {} -Encoding UTF8\n}}",
+        command,
+        ps_quote(&res_s),
+        ps_quote(&res_s),
+    );
+    std::fs::write(&script_path, &script).map_err(|e| format!("write elevated script: {e}"))?;
+    let outer = format!(
+        "Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',{}) -Wait",
+        ps_quote(&script_path.display().to_string())
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &outer])
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd.spawn().map_err(|e| {
+        let _ = std::fs::remove_file(&script_path);
+        format!("spawn elevation: {e}")
+    })?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = std::fs::remove_file(&script_path);
+                    let _ = std::fs::remove_file(&res);
+                    return Err("timed out waiting for the Administrator (UAC) prompt".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                break Err(e);
+            }
+        }
+    };
+    let _ = std::fs::remove_file(&script_path);
+    let body = std::fs::read_to_string(&res)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let _ = std::fs::remove_file(&res);
+    let declined = "elevation declined (UAC cancelled) — Defender sync not applied";
+    match status {
+        Err(e) => Err(format!("elevation failed: {e}")),
+        Ok(st) if body.is_empty() => Err(if st.success() {
+            declined.to_string()
+        } else {
+            format!("{declined} (exit {st})")
+        }),
+        Ok(_) if body == "OK" => Ok(body),
+        Ok(_) => Err(body),
+    }
+}
+
 #[cfg(windows)]
 fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
 #[cfg(windows)]
-fn apply_add_exclusion(path: &str) -> Result<(), String> {
-    powershell(&format!(
-        "Add-MpPreference -ExclusionPath {}",
-        ps_quote(path)
-    ))
-    .map(|_| ())
+fn apply_add_exclusion_at(path: &str, elevate: bool) -> Result<(), String> {
+    let cmd = format!("Add-MpPreference -ExclusionPath {}", ps_quote(path));
+    match powershell(&cmd) {
+        Ok(_) => Ok(()),
+        // Defender writes need Administrator: retry through a real UAC
+        // prompt instead of leaving the sync permanently broken.
+        Err(first) if elevate => match powershell_elevated(&cmd) {
+            Ok(_) => Ok(()),
+            Err(second) => Err(format!("{first} — elevated retry: {second}")),
+        },
+        Err(first) => Err(first),
+    }
 }
 
 #[cfg(windows)]
 fn apply_remove_exclusion(path: &str) -> Result<(), String> {
-    powershell(&format!(
-        "Remove-MpPreference -ExclusionPath {}",
-        ps_quote(path)
-    ))
-    .map(|_| ())
+    let cmd = format!("Remove-MpPreference -ExclusionPath {}", ps_quote(path));
+    match powershell(&cmd) {
+        Ok(_) => Ok(()),
+        Err(first) => match powershell_elevated(&cmd) {
+            Ok(_) => Ok(()),
+            Err(second) => Err(format!("{first} — elevated retry: {second}")),
+        },
+    }
 }
 
 #[cfg(windows)]
 fn apply_realtime(disable: bool) -> Result<(), String> {
-    powershell(&format!(
+    let cmd = format!(
         "Set-MpPreference -DisableRealtimeMonitoring ${}",
         if disable { "true" } else { "false" }
-    ))
-    .map(|_| ())
+    );
+    match powershell(&cmd) {
+        Ok(_) => Ok(()),
+        Err(first) => match powershell_elevated(&cmd) {
+            Ok(_) => Ok(()),
+            Err(second) => Err(format!("{first} — elevated retry: {second}")),
+        },
+    }
 }
 
 #[cfg(windows)]
@@ -959,21 +1043,27 @@ fn mode_apply_note(mode: SyncMode) -> String {
             }
             Err(e) => format!("mode saved; Defender pause failed: {e}"),
         },
-        (SyncMode::PrimaryStandaloneMode, false) => {
-            "mode saved; Defender pause skipped — run Z-Ray elevated to request it".to_string()
-        }
+        // Not elevated: apply_realtime now retries through a real UAC
+        // prompt — the mode buttons WORK instead of silently doing nothing.
+        (SyncMode::PrimaryStandaloneMode, false) => match apply_realtime(true) {
+            Ok(()) => "Defender real-time paused — approved via the UAC prompt".to_string(),
+            Err(e) => format!("mode saved; Defender pause needs Administrator: {e}"),
+        },
         (SyncMode::CoexistenceMode, true) => match apply_realtime(false) {
             Ok(()) => "Defender real-time re-enabled — coexistence active".to_string(),
             Err(e) => format!("mode saved; Defender re-enable failed: {e}"),
         },
-        (SyncMode::CoexistenceMode, false) => {
-            "mode saved; ensure Defender real-time stays enabled (coexistence)".to_string()
-        }
+        (SyncMode::CoexistenceMode, false) => match apply_realtime(false) {
+            Ok(()) => {
+                "Defender real-time re-enabled — coexistence active (approved via UAC)".to_string()
+            }
+            Err(e) => format!("mode saved; Defender re-enable needs Administrator: {e}"),
+        },
     }
 }
 
 #[cfg(not(windows))]
-fn apply_add_exclusion(_path: &str) -> Result<(), String> {
+fn apply_add_exclusion_at(_path: &str, _elevate: bool) -> Result<(), String> {
     Ok(())
 }
 
@@ -1098,12 +1188,22 @@ fn looks_like_path(value: &str) -> bool {
 }
 
 fn sync_path_at(state: &Path, path: &str, source: &str) -> Result<DefenderExclusion, WscError> {
+    // User-initiated syncs may elevate (UAC) to reach Defender.
+    sync_path_at_elev(state, path, source, true)
+}
+
+fn sync_path_at_elev(
+    state: &Path,
+    path: &str,
+    source: &str,
+    elevate: bool,
+) -> Result<DefenderExclusion, WscError> {
     let target = path.trim();
     if target.is_empty() {
         return Err(WscError::Other("empty path".to_string()));
     }
     let mut state_data = load_at(state);
-    let apply_result = apply_add_exclusion(target);
+    let apply_result = apply_add_exclusion_at(target, elevate);
     let entry = DefenderExclusion {
         path: target.to_string(),
         source: source.to_string(),
@@ -1153,7 +1253,9 @@ fn sync_active_card_at(state: &Path, source: &str) -> Option<DefenderExclusion> 
 fn register_paths_at(state: &Path, paths: &[String], source: &str) -> Vec<DefenderExclusion> {
     paths
         .iter()
-        .filter_map(|p| sync_path_at(state, p, source).ok())
+        // elevate=false: automatic registration must never pop a UAC prompt
+        // (only user-initiated syncs do).
+        .filter_map(|p| sync_path_at_elev(state, p, source, false).ok())
         .collect()
 }
 
