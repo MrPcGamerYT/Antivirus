@@ -73,10 +73,12 @@ when hostile (Run-key backdoors, webhook C2, IFEO image hijacks), and shown
 in the dashboard with badge, process, key/value, before→after translation and
 **Undo**. Trojanized cracks get a dedicated explanation card.
 
-### 🛡️ Windows Security Sync bridge (Phase 5)
-Malwarebytes-style coexistence with Microsoft Defender, live in the
-dashboard's **🛡️ Windows Security Sync** panel (`GET /api/wsc/status`,
-`POST /api/wsc/mode`, `POST /api/wsc/exclude`):
+### 🛡️ Windows Security Sync bridge (Phase 5 · dashboard tab removed in v1.6.3)
+Malwarebytes-style coexistence with Microsoft Defender, kept as a backend
+service (`GET /api/wsc/status`, `POST /api/wsc/mode`, `POST /api/wsc/exclude`) —
+the dashboard tab was removed in v1.6.3; Z-Ray registers itself directly in the
+Windows Security Center (`Provider\Av\{GUID}`, real layout) so Windows Security
+lists it as the active provider:
 
 - **`WscSyncState`** — installed AV products + hex `productState` from
   `root\SecurityCenter2`, Defender real-time/tamper state, engine & signature

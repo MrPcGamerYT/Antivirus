@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "zray-cache"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "blake3",
  "serde",
@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "zray-cli"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "zray-engine"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "aho-corasick",
  "base64",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "zray-realtime"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "notify",
  "serde",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "zray-vault"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "blake3",
  "libc",

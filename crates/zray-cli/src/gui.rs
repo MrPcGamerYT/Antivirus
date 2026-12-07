@@ -1148,7 +1148,6 @@ color:var(--accent);margin-bottom:8px}
     <button data-p="sentry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Installer &amp; Registry Sentry</button>
     <button data-p="procs"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 2.5v4M14 2.5v4M10 17.5v4M14 17.5v4M2.5 10h4M2.5 14h4M17.5 10h4M17.5 14h4"/></svg>Process Inspector</button>
     <button data-p="update"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4-4m-4 4-4-4M4.5 20h15"/></svg>Updater &amp; Rules</button>
-    <button data-p="wsc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Security Sync</button>
   </nav>
   <div class="sidefoot" id="sidefoot">Z-Ray · by Team Z-Lag<br/>Zero Lag. Zero False Positives.</div>
 </aside>
@@ -1327,35 +1326,6 @@ color:var(--accent);margin-bottom:8px}
   </div>
 </section>
 
-<section class="panel" id="p-wsc">
-  <h2>🛡️ Windows Security Sync</h2>
-  <div class="sub">Two-way bridge to Microsoft Windows Security — Malwarebytes-style coexistence: Z-Ray's trusted files are synced into Official Windows Defender Exclusions so Defender never false-deletes a crack, mod, or optimizer you trusted.</div>
-  <div class="card">
-    <div class="row" style="margin-top:0">
-      <b id="wscLine" style="color:var(--ok)">—</b>
-      <span class="sp"></span>
-      <button class="mini" onclick="loadWsc()">↻ Refresh</button>
-      <button class="mini" onclick="openWinSec()">🔎 Open Windows Security</button>
-    </div>
-    <div class="sub" id="wscDetail" style="margin-top:4px">—</div>
-    <div class="row" style="margin-top:8px">
-      <button class="mini on" id="wscModeC" style="min-height:38px" onclick="setWscMode('coexistence')">🤝 Smart Coexistence Mode</button>
-      <button class="mini" id="wscModeP" style="min-height:38px" onclick="setWscMode('primary')">⚡ Primary Standalone Mode</button>
-    </div>
-    <div class="sub" id="wscNote" style="margin-top:4px"></div>
-    <div id="wscAvs" style="margin-top:8px"></div>
-  </div>
-  <div class="card">
-    <div class="row" style="margin-top:0">
-      <b>Windows Defender Exclusions</b>
-      <span class="sp"></span>
-      <input id="wscPath" style="flex:1;min-width:180px" placeholder="C:\path\to\trusted-file.exe">
-      <button class="mini" onclick="wscExclude()">+ Sync</button>
-    </div>
-    <div id="wscExcl" class="sub" style="margin-top:4px">—</div>
-  </div>
-</section>
-
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1398,7 +1368,6 @@ document.getElementById('nav').addEventListener('click',e=>{
   if(b.dataset.p==='vault')loadVault();
   if(b.dataset.p==='sentry')loadSentry();
   if(b.dataset.p==='update')loadUpdate();
-  if(b.dataset.p==='wsc')loadWsc();
 });
 
 /* ---------- Phase 5 §3: titlebar window controls + bell drawer ---------- */
@@ -1613,72 +1582,6 @@ async function scanProcs(){
     esc(r.image_path||'—')+'</td><td class="v '+r.verdict+'">'+esc(r.verdict)+'</td><td>'+
     esc((r.findings||[]).join('; ')||'—')+'</td></tr>').join('')||
     '<tr><td colspan="5" class="muted">no processes readable</td></tr>';}
-
-/* ---------- windows security sync ---------- */
-let WSC_EXCL=[];
-async function loadWsc(){
-  const s=await jget('/api/wsc/status');
-  $('wscLine').textContent=s.status_line||'—';
-  const coex=String(s.mode||'').startsWith('coexistence');
-  $('wscModeC').classList.toggle('on',coex);
-  $('wscModeP').classList.toggle('on',!coex);
-  $('wscNote').textContent=s.mode_note?String(s.mode_note):'';
-  const d=s.defender||{};
-  let line='Defender: ';
-  if(!d.available)line+='unavailable'+(d.error?' · '+d.error:'');
-  else{
-    line+=(d.realtime_protection===true?'🟢 real-time on':d.realtime_protection===false?'🔴 real-time off':'real-time n/a');
-    if(d.tamper_protection!==null&&d.tamper_protection!==undefined)line+=d.tamper_protection?' · tamper protected':' · tamper off';
-    if(d.engine_version)line+=' · engine '+d.engine_version;
-    if(d.signature_version)line+=' · sig '+d.signature_version;
-    if(d.error)line+=' · '+d.error;
-  }
-  line+=s.amsi_ok?' · 🟢 AMSI provider ready':' · AMSI: n/a';
-  line+=s.zray_registered?' · ✅ Z-Ray registered in Windows Security':' · ⚠ Z-Ray not registered in Windows Security'+(s.simulated?' (simulated on this OS)':' — run Setup as Administrator');
-  if(s.simulated)line='🟡 simulated (non-Windows) — '+line;
-  $('wscDetail').textContent=line;
-  const avs=(s.av_products||[]).map(p=>{
-    const hex='0x'+((p.product_state>>>0).toString(16));
-    const on=(p.product_state&0x1000)!==0,defs=(p.product_state&1)===0;
-    let txt=hex+' · '+(on?'running':'disabled')+' · '+(defs?'definitions current':'definitions out of date');
-    if(/^Z-Ray/i.test(p.display_name||''))txt+=' · Z-Ray provider active — listed in Windows Security';
-    return '<div class="row" style="padding:3px 0">🛡️ <b>'+esc(p.display_name)+'</b><span class="sp"></span><span class="mono sub">'+esc(txt)+'</span></div>';
-  }).join('');
-  $('wscAvs').innerHTML=avs||'<span class="sub">no antivirus products reported</span>';
-  WSC_EXCL=(s.exclusions||[]).map(e=>e.path);
-  $('wscExcl').innerHTML=WSC_EXCL.length?WSC_EXCL.map((p,i)=>{
-    const e=(s.exclusions||[])[i];
-    const when=e.synced_at?new Date(e.synced_at*1000).toLocaleString():'';
-    let badge;
-    if(e.applied)badge='<span style="color:var(--ok)">🟢 in Defender</span>';
-    else if(e.error)badge='<span style="color:var(--bad)">🔴 '+esc(e.error)+'</span>';
-    else badge='<span style="color:var(--warn)">🟡 recorded'+(s.simulated?' (simulated)':'')+'</span>';
-    return '<div class="row" style="padding:3px 0"><span class="mono" style="flex:1;word-break:break-all">'+esc(p)+'</span><span class="sub">'+esc(e.source)+' · '+esc(when)+'</span>'+badge+' <button class="mini" onclick="wscRemove('+i+')">remove</button></div>';
-  }).join(''):'<span class="sub">no files synced yet — Allow/Trust a card, restore from the vault, or add a path above</span>';
-}
-async function setWscMode(m){
-  const r=await jpost('/api/wsc/mode',{mode:m});
-  if(r&&r.error)alert(r.error);
-  loadWsc();
-}
-async function openWinSec(){
-  const r=await jpost('/api/wsc/open',{});
-  if(r&&r.error)alert(r.error);
-}
-async function wscExclude(){
-  const input=$('wscPath');const path=(input.value||'').trim();
-  if(!path)return;
-  const r=await jpost('/api/wsc/exclude',{path:path});
-  if(r&&r.ok)input.value='';
-  alert(r?(r.detail||r.error||'done'):'sync failed');
-  loadWsc();
-}
-async function wscRemove(i){
-  const p=WSC_EXCL[i];if(!p)return;
-  const r=await jpost('/api/wsc/exclude',{path:p,remove:true});
-  if(r&&r.error)alert(r.error);
-  loadWsc();
-}
 
 /* ---------- updater & rules ---------- */
 async function loadUpdate(){

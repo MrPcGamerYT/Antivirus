@@ -22,7 +22,7 @@
 
 !define PRODUCT_NAME        "Z-Ray"
 !define PRODUCT_PUBLISHER   "Team Z-Lag"
-!define PRODUCT_VERSION     "1.6.2"
+!define PRODUCT_VERSION     "1.6.3"
 !define PRODUCT_EXE         "zray.exe"
 !define PRODUCT_UNINST_KEY  "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZRay"
 !define PRODUCT_CTX_MENU    "Software\Classes\*\shell\ZRay"
@@ -81,18 +81,27 @@ Section "Z-Ray (required)" SEC_MAIN
   File "..\target\release\${PRODUCT_EXE}"
   File "..\assets\zray.ico"
 
-  ; Windows Security Center — register Z-Ray as the realtime AV provider.
-  ; Registry Security Center\Provider API: the mechanism Malwarebytes-style
-  ; products use to appear in Windows Security with a live productState.
-  ; Explicit 64-bit registry view: Windows Security reads the 64-bit view on
-  ; x64; a 32-bit NSIS default would write into WOW6432Node where nobody looks.
+  ; Windows Security Center — register Z-Ray as the realtime AV provider
+  ; with the layout Windows Security ACTUALLY reads: the `Av` key
+  ; CONTAINS a `{GUID}` subkey (Defender lives at Av\{D68DDC3A-…}).
+  ; Older builds wrote one wrong key `Av_{GUID}` — Windows ignored it,
+  ; so Z-Ray never appeared in Windows Security and Defender kept
+  ; running independently. Explicit 64-bit view: this key lives in the
+  ; real SOFTWARE hive, never under WOW6432Node.
   SetRegView 32
   DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
   SetRegView 64
-  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "displayName" "Z-Ray Antivirus"
-  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedProductExe" "$INSTDIR\${PRODUCT_EXE}"
-  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedReportingExe" "$INSTDIR\${PRODUCT_EXE}"
-  WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "productState" 266240
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "displayName" "Z-Ray Antivirus"
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "instanceGuid" "{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedProductExe" "$INSTDIR\${PRODUCT_EXE}"
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "pathToSignedReportingExe" "$INSTDIR\${PRODUCT_EXE}"
+  WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "productState" 266240
+  WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}" "STATE" 266240
+  ; Windows 10/11 only accept AV registrations from protected (PPL)
+  ; processes unless this Feature switch is on — without it WSC ignores
+  ; the key above and Defender keeps running independently.
+  WriteRegDWORD HKLM "SOFTWARE\Microsoft\Security Center\Feature" "DisableAvCheck" 1
   ; STAY in the 64-bit view for the rest of the section: Explorer reads
   ; context menus from the 64-bit HKCR only — the old SetRegView 32 here
   ; landed every menu under WOW6432Node where nobody looks (the "context
@@ -159,6 +168,7 @@ Section "Z-Ray (required)" SEC_MAIN
   nsExec::ExecToLog '"$INSTDIR\${PRODUCT_EXE}" install'
 
   WriteRegStr HKLM "Software\ZRay" "InstallDir" "$INSTDIR"
+  MessageBox MB_ICONINFORMATION|MB_OK "Z-Ray is installed.$\r$\n$\r$\nRestart Windows once so Windows Security lists Z-Ray Antivirus as your provider and Microsoft Defender steps aside (the provider list refreshes after a reboot)."
 SectionEnd
 
 Section "Uninstall"
@@ -194,7 +204,9 @@ Section "Uninstall"
 
   ; --- Registry -----------------------------------------------------------
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZRayShield"
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
   DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
+  DeleteRegValue HKLM "SOFTWARE\Microsoft\Security Center\Feature" "DisableAvCheck"
   DeleteRegKey HKLM "Software\ZRay"
 
   ; --- Legacy 32-bit-view cleanup (old builds wrote WOW6432Node copies) ---
@@ -205,6 +217,7 @@ Section "Uninstall"
   DeleteRegKey HKCR ".zip\shell\ZRay"
   DeleteRegKey HKCR ".7z\shell\ZRay"
   DeleteRegKey HKCR ".rar\shell\ZRay"
+  DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av\{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
   DeleteRegKey HKLM "SOFTWARE\Microsoft\Security Center\Provider\Av_{9F2B7C41-6E3A-4D8B-B1E5-3A9C0F7D2E64}"
   DeleteRegKey HKLM "${PRODUCT_UNINST_KEY}"
   SetRegView 64
