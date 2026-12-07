@@ -78,6 +78,28 @@ pub const AV_DISPLAY_NAME: &str = "Z-Ray Antivirus";
 /// `productState` = enabled + definitions up to date (`0x00041000`).
 pub const AV_PRODUCT_STATE_ON: u32 = 266_240;
 
+/// Registry path Windows Security ACTUALLY reads: the `Av` key CONTAINS
+/// `{GUID}` subkeys (Defender lives at `Av\{D68DDC3A-…}`). Older builds
+/// wrote one wrong key `Av_{GUID}` — Windows ignored it, which is why
+/// Z-Ray never appeared in Windows Security and Defender kept running
+/// independently.
+#[cfg(any(windows, test))]
+pub fn av_provider_registry_key() -> String {
+    format!(
+        "SOFTWARE\\Microsoft\\Security Center\\Provider\\Av\\{}",
+        AV_PROVIDER_GUID
+    )
+}
+
+/// The obsolete single-key layout — removed on register/unregister.
+#[cfg(any(windows, test))]
+pub fn av_provider_legacy_key() -> String {
+    format!(
+        "SOFTWARE\\Microsoft\\Security Center\\Provider\\Av_{}",
+        AV_PROVIDER_GUID
+    )
+}
+
 /// Register Z-Ray with the Windows Security Center as the realtime
 /// antivirus provider — the registry `Security Center\Provider` API that
 /// Malwarebytes and other AVs use to appear in Windows Security with a
@@ -350,8 +372,8 @@ mod windows_impl {
             len: u32,
         ) -> i32;
         fn RegCloseKey(hkey: usize) -> i32;
-        fn RegDeleteKeyW(hkey: usize, subkey: *const u16) -> i32;
         fn RegDeleteKeyExW(hkey: usize, subkey: *const u16, sam: u32, reserved: u32) -> i32;
+        fn RegDeleteValueW(hkey: usize, value: *const u16) -> i32;
     }
 
     /// `HKEY_LOCAL_MACHINE` (same representation the crate's registry
@@ -373,10 +395,7 @@ mod windows_impl {
     }
 
     fn provider_key() -> String {
-        format!(
-            "SOFTWARE\\Microsoft\\Security Center\\Provider\\Av_{}",
-            super::AV_PROVIDER_GUID
-        )
+        super::av_provider_registry_key()
     }
 
     fn set_sz(h: usize, name: &str, value: &str) -> Result<(), WscError> {
@@ -415,6 +434,18 @@ mod windows_impl {
             .display()
             .to_string()
             .replace('/', "\\");
+
+        // Old builds wrote a single wrong key `Av_{GUID}` — Windows only
+        // reads `Av\{GUID}` subkeys, so the entry was silently ignored.
+        // Remove leftovers from both registry views first.
+        let legacy = wide(&super::av_provider_legacy_key());
+        unsafe {
+            RegDeleteKeyExW(HKEY_LOCAL_MACHINE, legacy.as_ptr(), KEY_WOW64_64KEY, 0);
+            RegDeleteKeyExW(HKEY_LOCAL_MACHINE, legacy.as_ptr(), KEY_WOW64_32KEY, 0);
+        }
+
+        // The layout Windows Security actually reads: Av key → {GUID}
+        // subkey → values (same shape as every real AV's entry).
         let wsub = wide(&provider_key());
         let mut h: usize = 0;
         let mut disp: u32 = 0;
@@ -433,36 +464,89 @@ mod windows_impl {
         };
         if rc != 0 {
             return Err(WscError::Com(format!(
-                "RegCreateKeyExW(Security Center\\Provider): {rc} (Administrator required)"
+                "RegCreateKeyExW(Security Center\\Provider\\Av): {rc} (Administrator required)"
             )));
         }
         let result = (|| {
             set_sz(h, "displayName", super::AV_DISPLAY_NAME)?;
+            // Real AVs carry the instance GUID as a value as well.
+            set_sz(h, "instanceGuid", super::AV_PROVIDER_GUID)?;
             set_sz(h, "pathToSignedProductExe", &exe)?;
             set_sz(h, "pathToSignedReportingExe", &exe)?;
-            set_dword(h, "productState", super::AV_PRODUCT_STATE_ON)
+            // WSC reads `STATE` from the registry; WMI exposes the same
+            // bits as `productState` — write both names so either path
+            // sees "enabled + definitions current + non-Microsoft".
+            set_dword(h, "productState", super::AV_PRODUCT_STATE_ON)?;
+            set_dword(h, "STATE", super::AV_PRODUCT_STATE_ON)
         })();
         unsafe { RegCloseKey(h) };
-        result
+        result?;
+
+        // Windows 10/11 only accept AV registrations from protected (PPL)
+        // processes unless this Feature switch is on — without it WSC
+        // ignores the key above and Defender keeps running independently.
+        let fkey = wide("SOFTWARE\\Microsoft\\Security Center\\Feature");
+        let mut fh: usize = 0;
+        let mut fdisp: u32 = 0;
+        let frc = unsafe {
+            RegCreateKeyExW(
+                HKEY_LOCAL_MACHINE,
+                fkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE | KEY_WOW64_64KEY,
+                std::ptr::null_mut(),
+                &mut fh,
+                &mut fdisp,
+            )
+        };
+        if frc != 0 {
+            return Err(WscError::Com(format!(
+                "RegCreateKeyExW(Security Center\\Feature): {frc} (Administrator required)"
+            )));
+        }
+        let fres = set_dword(fh, "DisableAvCheck", 1);
+        unsafe { RegCloseKey(fh) };
+        fres
     }
 
     pub(super) fn unregister_av() -> Result<(), WscError> {
-        let wsub = wide(&provider_key());
-        // Delete from the real 64-bit view explicitly, then clear any legacy
-        // WOW64 32-bit copy (older builds wrote the 32-key flag by mistake).
-        let mut rc =
-            unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_64KEY, 0) };
-        if rc != 0 && rc != 2 {
-            let alt = unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wsub.as_ptr()) };
-            if alt == 0 || rc == 2 {
-                rc = alt;
+        // Remove the real layout AND the obsolete single-key layout, from
+        // both registry views (idempotent: 2 = not found).
+        let mut worst: i32 = 0;
+        for key in [
+            super::av_provider_registry_key(),
+            super::av_provider_legacy_key(),
+        ] {
+            let wk = wide(&key);
+            for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+                let del = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wk.as_ptr(), view, 0) };
+                if del != 0 && del != 2 {
+                    worst = del;
+                }
             }
         }
-        let _ = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, wsub.as_ptr(), KEY_WOW64_32KEY, 0) };
-        // 2 = not found → already unregistered (idempotent).
-        if rc != 0 && rc != 2 {
+        // Drop the non-PPL registration switch we added (if present).
+        let fkey = wide("SOFTWARE\\Microsoft\\Security Center\\Feature");
+        let mut fh: usize = 0;
+        let frc = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                fkey.as_ptr(),
+                0,
+                KEY_WRITE | KEY_WOW64_64KEY,
+                &mut fh,
+            )
+        };
+        if frc == 0 {
+            let vn = wide("DisableAvCheck");
+            unsafe { RegDeleteValueW(fh, vn.as_ptr()) };
+            unsafe { RegCloseKey(fh) };
+        }
+        if worst != 0 {
             return Err(WscError::Com(format!(
-                "RegDeleteKeyExW(Security Center\\Provider): {rc}"
+                "RegDeleteKeyExW(Security Center\\Provider): {worst}"
             )));
         }
         Ok(())
@@ -1294,6 +1378,26 @@ mod sync_tests {
 
     fn temp_state(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("zray-wsc-{}-{tag}.json", std::process::id()))
+    }
+
+    #[test]
+    fn av_provider_key_is_the_layout_windows_security_reads() {
+        // Windows Security reads `Av\{GUID}` SUBKEYS (Defender lives at
+        // `Av\{D68DDC3A-…}`). The old single `Av_{GUID}` key was ignored
+        // by Windows — that's why Z-Ray never showed up in Windows
+        // Security and Defender kept running independently.
+        let key = av_provider_registry_key();
+        assert!(
+            key.ends_with(&format!("\\Av\\{}", AV_PROVIDER_GUID)),
+            "expected Av\\{{GUID}} subkey layout, got {key}"
+        );
+        assert!(
+            !key.contains("Av_"),
+            "Av_{{GUID}} is the layout Windows ignores: {key}"
+        );
+        let legacy = av_provider_legacy_key();
+        assert!(legacy.contains("Av_"), "legacy cleanup path: {legacy}");
+        assert!(legacy.ends_with(AV_PROVIDER_GUID));
     }
 
     #[test]

@@ -2,6 +2,37 @@
 
 All notable changes to Z-Ray Antivirus & X-Ray Security.
 
+## v1.6.3 — Windows Security now lists Z-Ray (real AV registration) + Security Sync tab removed
+
+### Windows Defender steps aside — registration written the way Windows Security actually reads
+- The old code wrote a single wrong key (`Security Center\Provider\Av_{GUID}`);
+  Windows only ever reads `Av\{GUID}` **subkeys** (Defender's own entry lives at
+  `Av\{D68DDC3A-…}`) — so Z-Ray never appeared in Windows Security and Defender
+  kept running fully independently. Registration (installer + engine) now writes
+  the real layout: `displayName`, `instanceGuid`, `pathToSignedProductExe`,
+  `pathToSignedReportingExe`, `productState` **and** `STATE` = 266240 (enabled +
+  definitions current + non-Microsoft — the state every third-party AV shows,
+  Malwarebytes included).
+- Windows 10/11 only accept AV registrations from protected (PPL) processes;
+  the documented `Security Center\Feature\DisableAvCheck=1` switch lets a
+  non-PPL AV register — written on every install, removed on uninstall.
+  Obsolete `Av_{GUID}` leftovers are cleaned from both registry views.
+- Installer shows a one-line note: **restart Windows once** so Windows Security
+  lists Z-Ray as the provider and Microsoft Defender steps aside (the provider
+  list refreshes after a reboot).
+
+### Security Sync tab removed from the dashboard (user request)
+- The **🛡️ Security Sync** tab — nav button, panel and all of its JS — is gone.
+  Sync now runs entirely in the background: trust decisions silently keep
+  Defender's exclusions in step, and the WSC endpoints (`/api/wsc/*`) remain for
+  programmatic use and tests. Windows Security recognition comes from the
+  registration above, not from a dashboard tab.
+
+### Verification
+- New regression test asserts the registry key is the `Av\{GUID}` layout — never
+  the `Av_{GUID}` form Windows ignores.
+- Full workspace suite green (151 tests); live dashboard exercised tab-by-tab.
+
 ## v1.6.2 — Notification buttons can't be white anymore, sync actually elevates, scans ACT on detections
 
 ### Notification action buttons — rebuilt so white boxes are impossible
